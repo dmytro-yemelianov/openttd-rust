@@ -70,6 +70,18 @@ pub enum CommandSuccess {
         transferred: transport_types::unit::CargoAmount,
         revenue: Money,
     },
+    RailBuilt {
+        tile: TileIndex,
+        track: transport_types::Track,
+    },
+    RailRemoved {
+        tile: TileIndex,
+        track: transport_types::Track,
+    },
+    SignalBuilt {
+        tile: TileIndex,
+        signal: transport_types::SignalType,
+    },
     Done,
 }
 
@@ -147,6 +159,8 @@ pub struct World {
     pub money_scale: u32, // For inflation, etc.
     pub towns: HashMap<TownID, Town>,
     pub buildings: HashMap<BuildingID, Building>,
+    #[serde(default)]
+    pub train_consists: HashMap<VehicleID, transport_world::train::TrainConsist>,
     /// Derived spatial lookup mapping tile indices to station IDs
     #[serde(skip)]
     pub tile_to_station: HashMap<TileIndex, StationID>,
@@ -181,7 +195,7 @@ impl World {
             CargoType(1),
             Cargo::new(
                 CargoType(1),
-                "Grain".to_string(),
+                "Coal".to_string(),
                 transport_types::enum_::CargoClass::Bulk,
             ),
         );
@@ -190,6 +204,7 @@ impl World {
             map: Map::new(map_size),
             companies: HashMap::new(),
             vehicles: HashMap::new(),
+            train_consists: HashMap::new(),
             stations: HashMap::new(),
             engines,
             cargo_types,
@@ -293,7 +308,27 @@ pub enum Command {
         station_id: StationID,
         cargo_type: CargoType,
         amount: transport_types::unit::CargoAmount,
-    }, // TODO: more commands (delete, modify, etc.)
+    },
+    /// Build rail track on a tile
+    BuildRail {
+        company_id: CompanyID,
+        tile: TileIndex,
+        track: transport_types::Track,
+        rail_type: transport_types::RailType,
+    },
+    /// Remove rail track from a tile
+    RemoveRail {
+        company_id: CompanyID,
+        tile: TileIndex,
+        track: transport_types::Track,
+    },
+    /// Build or configure a signal on a rail tile
+    BuildSignal {
+        company_id: CompanyID,
+        tile: TileIndex,
+        signal: transport_types::SignalType,
+        one_way: bool,
+    },
 }
 
 impl Command {
@@ -309,6 +344,9 @@ impl Command {
             Command::CloneOrderList { .. } => "CloneOrderList",
             Command::LoadCargo { .. } => "LoadCargo",
             Command::UnloadCargo { .. } => "UnloadCargo",
+            Command::BuildRail { .. } => "BuildRail",
+            Command::RemoveRail { .. } => "RemoveRail",
+            Command::BuildSignal { .. } => "BuildSignal",
         }
     }
 }
@@ -760,6 +798,94 @@ impl Simulator {
                     transferred: CargoAmount(transfer),
                     revenue,
                 })
+            }
+            Command::BuildRail {
+                company_id,
+                tile,
+                track,
+                rail_type,
+            } => {
+                let cost = Money(100);
+                let company = match self.world.companies.get_mut(company_id) {
+                    Some(c) => c,
+                    None => {
+                        return CommandResult::Failure(CommandFailure::CompanyNotFound(*company_id))
+                    }
+                };
+                if company.money.0 < cost.0 {
+                    return CommandResult::Failure(CommandFailure::InsufficientFunds {
+                        required: cost,
+                        available: company.money,
+                    });
+                }
+                match self
+                    .world
+                    .map
+                    .build_rail(*tile, *track, *rail_type, Some(*company_id))
+                {
+                    Ok(()) => {
+                        let company = self.world.companies.get_mut(company_id).unwrap();
+                        company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
+                        CommandResult::Success(CommandSuccess::RailBuilt {
+                            tile: *tile,
+                            track: *track,
+                        })
+                    }
+                    Err(e) => {
+                        CommandResult::Failure(CommandFailure::InvalidPlacement(e.to_string()))
+                    }
+                }
+            }
+            Command::RemoveRail {
+                company_id,
+                tile,
+                track,
+            } => {
+                if !self.world.companies.contains_key(company_id) {
+                    return CommandResult::Failure(CommandFailure::CompanyNotFound(*company_id));
+                }
+                match self.world.map.remove_rail(*tile, *track) {
+                    Ok(()) => CommandResult::Success(CommandSuccess::RailRemoved {
+                        tile: *tile,
+                        track: *track,
+                    }),
+                    Err(e) => {
+                        CommandResult::Failure(CommandFailure::InvalidPlacement(e.to_string()))
+                    }
+                }
+            }
+            Command::BuildSignal {
+                company_id,
+                tile,
+                signal,
+                one_way,
+            } => {
+                let cost = Money(50);
+                let company = match self.world.companies.get_mut(company_id) {
+                    Some(c) => c,
+                    None => {
+                        return CommandResult::Failure(CommandFailure::CompanyNotFound(*company_id))
+                    }
+                };
+                if company.money.0 < cost.0 {
+                    return CommandResult::Failure(CommandFailure::InsufficientFunds {
+                        required: cost,
+                        available: company.money,
+                    });
+                }
+                match self.world.map.build_signal(*tile, *signal, *one_way) {
+                    Ok(()) => {
+                        let company = self.world.companies.get_mut(company_id).unwrap();
+                        company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
+                        CommandResult::Success(CommandSuccess::SignalBuilt {
+                            tile: *tile,
+                            signal: *signal,
+                        })
+                    }
+                    Err(e) => {
+                        CommandResult::Failure(CommandFailure::InvalidPlacement(e.to_string()))
+                    }
+                }
             }
         }
     }

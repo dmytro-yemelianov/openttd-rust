@@ -126,6 +126,21 @@ impl MovementDriver {
                         v.next_waypoint = None;
                     }
 
+                    // If this vehicle is a train consist, update speed and wagon chain positions
+                    if let Some(consist) = ctx.world.train_consists.get_mut(&vehicle_id) {
+                        consist.step_speed(0.033, 0);
+                        let mut prev_pos = vehicle_pos;
+                        let mut prev_track = consist.current_track;
+                        for wagon in &mut consist.wagons {
+                            let temp_pos = wagon.position;
+                            let temp_track = wagon.track;
+                            wagon.position = prev_pos;
+                            wagon.track = prev_track;
+                            prev_pos = temp_pos;
+                            prev_track = temp_track;
+                        }
+                    }
+
                     // Stage move intent for capability verification & audit
                     ctx.stage_intent(
                         CapabilityToken::Company(company_id),

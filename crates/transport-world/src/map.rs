@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use transport_types::enum_::TileKind;
-use transport_types::{StationID, TileIndex};
+use transport_types::enum_::{SignalType, TileKind};
+use transport_types::{CompanyID, RailType, SignalState, StationID, TileIndex, Track, TrackBits};
 
 /// Errors that can occur during Map construction and validation
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
@@ -91,6 +91,78 @@ impl Tile {
             self.base.kind,
             TileKind::Clear | TileKind::Grass | TileKind::Water
         )
+    }
+}
+
+/// Detailed state of a railway tile decoded from `TileExtension::data`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct RailTileInfo {
+    pub tracks: TrackBits,
+    pub rail_type: RailType,
+    pub reserved_tracks: TrackBits,
+    pub signal: SignalType,
+    pub signal_state: SignalState,
+    pub signal_one_way: bool,
+}
+
+impl RailTileInfo {
+    pub fn encode(&self) -> u32 {
+        let mut data = 0u32;
+        data |= (self.tracks.0 as u32) & 0x3F;
+        data |= ((self.rail_type as u32) & 0x03) << 6;
+        data |= ((self.reserved_tracks.0 as u32) & 0x3F) << 8;
+        let sig_num = match self.signal {
+            SignalType::None => 0,
+            SignalType::OneWay => 1,
+            SignalType::TwoWay => 2,
+            SignalType::PathSignal => 3,
+            SignalType::ComboSignal => 4,
+            SignalType::Custom(n) => (n & 0x07) as u32,
+        };
+        data |= (sig_num & 0x07) << 14;
+        if self.signal_state == SignalState::Green {
+            data |= 1 << 17;
+        }
+        if self.signal_one_way {
+            data |= 1 << 18;
+        }
+        data
+    }
+
+    pub fn decode(data: u32) -> Self {
+        let tracks = TrackBits((data & 0x3F) as u8);
+        let rail_type = match (data >> 6) & 0x03 {
+            0 => RailType::Normal,
+            1 => RailType::Electrified,
+            2 => RailType::Monorail,
+            3 => RailType::Maglev,
+            _ => RailType::Normal,
+        };
+        let reserved_tracks = TrackBits(((data >> 8) & 0x3F) as u8);
+        let sig_num = (data >> 14) & 0x07;
+        let signal = match sig_num {
+            0 => SignalType::None,
+            1 => SignalType::OneWay,
+            2 => SignalType::TwoWay,
+            3 => SignalType::PathSignal,
+            4 => SignalType::ComboSignal,
+            n => SignalType::Custom(n as u16),
+        };
+        let signal_state = if (data & (1 << 17)) != 0 {
+            SignalState::Green
+        } else {
+            SignalState::Red
+        };
+        let signal_one_way = (data & (1 << 18)) != 0;
+
+        Self {
+            tracks,
+            rail_type,
+            reserved_tracks,
+            signal,
+            signal_state,
+            signal_one_way,
+        }
     }
 }
 
@@ -283,6 +355,157 @@ impl Map {
                 None
             }, // West
         ]
+    }
+
+    /// Get rail tile information if the tile is a railway tile.
+    pub fn get_rail_info(&self, tile: TileIndex) -> Option<RailTileInfo> {
+        self.get(tile).and_then(|t| {
+            if matches!(t.base.kind, TileKind::Rail) {
+                Some(RailTileInfo::decode(t.extension.data))
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Get active tracks on a railway tile.
+    pub fn get_rail_tracks(&self, tile: TileIndex) -> Option<TrackBits> {
+        self.get_rail_info(tile).map(|info| info.tracks)
+    }
+
+    /// Build a track piece on a tile.
+    pub fn build_rail(
+        &mut self,
+        tile: TileIndex,
+        track: Track,
+        rail_type: RailType,
+        owner: Option<CompanyID>,
+    ) -> Result<(), &'static str> {
+        let t = self.get_mut(tile).ok_or("Tile index out of bounds")?;
+        match t.base.kind {
+            TileKind::Clear | TileKind::Grass => {
+                let mut tracks = TrackBits::EMPTY;
+                tracks.insert(track);
+                let info = RailTileInfo {
+                    tracks,
+                    rail_type,
+                    reserved_tracks: TrackBits::EMPTY,
+                    signal: SignalType::None,
+                    signal_state: SignalState::Red,
+                    signal_one_way: false,
+                };
+                t.base.kind = TileKind::Rail;
+                t.base.owner = owner;
+                t.extension.data = info.encode();
+                Ok(())
+            }
+            TileKind::Rail => {
+                if t.base.owner != owner && owner.is_some() && t.base.owner.is_some() {
+                    return Err("Tile owned by another company");
+                }
+                let mut info = RailTileInfo::decode(t.extension.data);
+                if info.rail_type != rail_type {
+                    return Err("Incompatible rail type on tile");
+                }
+                info.tracks.insert(track);
+                t.extension.data = info.encode();
+                Ok(())
+            }
+            _ => Err("Cannot build rail on this terrain type"),
+        }
+    }
+
+    /// Remove a track piece from a railway tile.
+    pub fn remove_rail(&mut self, tile: TileIndex, track: Track) -> Result<(), &'static str> {
+        let t = self.get_mut(tile).ok_or("Tile index out of bounds")?;
+        if !matches!(t.base.kind, TileKind::Rail) {
+            return Err("Tile is not a railway tile");
+        }
+        let mut info = RailTileInfo::decode(t.extension.data);
+        info.tracks.remove(track);
+        info.reserved_tracks.remove(track);
+
+        if info.tracks.is_empty() {
+            t.base.kind = TileKind::Clear;
+            t.base.owner = None;
+            t.extension.data = 0;
+        } else {
+            t.extension.data = info.encode();
+        }
+        Ok(())
+    }
+
+    /// Build or update a signal on a railway tile.
+    pub fn build_signal(
+        &mut self,
+        tile: TileIndex,
+        signal: SignalType,
+        one_way: bool,
+    ) -> Result<(), &'static str> {
+        let t = self.get_mut(tile).ok_or("Tile index out of bounds")?;
+        if !matches!(t.base.kind, TileKind::Rail) {
+            return Err("Cannot place signals on non-rail tile");
+        }
+        let mut info = RailTileInfo::decode(t.extension.data);
+        info.signal = signal;
+        info.signal_one_way = one_way;
+        info.signal_state = if matches!(signal, SignalType::PathSignal) {
+            SignalState::Red
+        } else {
+            SignalState::Green
+        };
+        t.extension.data = info.encode();
+        Ok(())
+    }
+
+    /// Set signal state (Red or Green).
+    pub fn set_signal_state(&mut self, tile: TileIndex, state: SignalState) -> Result<(), &'static str> {
+        let t = self.get_mut(tile).ok_or("Tile index out of bounds")?;
+        if !matches!(t.base.kind, TileKind::Rail) {
+            return Err("Tile is not a railway tile");
+        }
+        let mut info = RailTileInfo::decode(t.extension.data);
+        info.signal_state = state;
+        t.extension.data = info.encode();
+        Ok(())
+    }
+
+    /// Check if a specific track on a tile is reserved under PBS.
+    pub fn is_track_reserved(&self, tile: TileIndex, track: Track) -> bool {
+        self.get_rail_info(tile)
+            .map(|info| info.reserved_tracks.contains(track))
+            .unwrap_or(false)
+    }
+
+    /// Reserve a track segment on a tile for a train (PBS reservation).
+    /// Returns true if reservation was granted, false if already reserved or invalid.
+    pub fn reserve_track(&mut self, tile: TileIndex, track: Track) -> bool {
+        if let Some(t) = self.get_mut(tile) {
+            if matches!(t.base.kind, TileKind::Rail) {
+                let mut info = RailTileInfo::decode(t.extension.data);
+                if !info.tracks.contains(track) {
+                    return false;
+                }
+                if info.reserved_tracks.contains(track) {
+                    return false;
+                }
+                info.reserved_tracks.insert(track);
+                t.extension.data = info.encode();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Free a previously reserved track segment on a tile.
+    pub fn free_track(&mut self, tile: TileIndex, track: Track) {
+        if let Some(t) = self.get_mut(tile) {
+            if matches!(t.base.kind, TileKind::Rail) {
+                let mut info = RailTileInfo::decode(t.extension.data);
+                info.reserved_tracks.remove(track);
+                t.extension.data = info.encode();
+            }
+        }
     }
 }
 

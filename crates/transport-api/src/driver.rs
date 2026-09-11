@@ -190,6 +190,66 @@ impl ApiSubsystemDriver {
                     },
                 );
             }
+            Command::BuildRail {
+                company_id,
+                tile,
+                track,
+                rail_type,
+            } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                if ctx
+                    .world
+                    .map
+                    .build_rail(*tile, *track, *rail_type, Some(*company_id))
+                    .is_ok()
+                {
+                    self.event_ring.push(Event::RailBuilt {
+                        company_id: *company_id,
+                        tile: *tile,
+                        track: *track,
+                        rail_type: *rail_type,
+                        tick: ctx.tick,
+                    });
+                }
+            }
+            Command::RemoveRail {
+                company_id,
+                tile,
+                track,
+            } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                if ctx.world.map.remove_rail(*tile, *track).is_ok() {
+                    self.event_ring.push(Event::RailRemoved {
+                        company_id: *company_id,
+                        tile: *tile,
+                        track: *track,
+                        tick: ctx.tick,
+                    });
+                }
+            }
+            Command::BuildSignal {
+                company_id,
+                tile,
+                signal,
+                one_way,
+            } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                if ctx.world.map.build_signal(*tile, *signal, *one_way).is_ok() {
+                    self.event_ring.push(Event::SignalBuilt {
+                        company_id: *company_id,
+                        tile: *tile,
+                        signal: *signal,
+                        one_way: *one_way,
+                        tick: ctx.tick,
+                    });
+                }
+            }
         }
     }
 

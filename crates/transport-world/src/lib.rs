@@ -10,8 +10,10 @@ pub mod definitions;
 pub mod entities;
 pub mod map;
 pub mod town;
+pub mod train;
 
 pub use definitions::*;
 pub use entities::*;
 pub use map::*;
 pub use town::*;
+pub use train::*;

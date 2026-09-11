@@ -11,8 +11,8 @@ pub use ring::{EventRingBuffer, ReadResult, RingConsumer};
 
 use serde::{Deserialize, Serialize};
 use transport_types::{
-    CargoAmount, CargoType, CompanyID, EngineID, Money, PersonID, StationID, Ticks, TileIndex,
-    VehicleID,
+    CargoAmount, CargoType, CompanyID, EngineID, Money, PersonID, RailType, SignalType, StationID,
+    Ticks, TileIndex, Track, VehicleID,
 };
 
 /// Events that can be emitted by the simulation and subscribed to by projection pipelines.
@@ -91,6 +91,29 @@ pub enum Event {
     PersonAlighted {
         person_id: PersonID,
         vehicle_id: VehicleID,
+        tick: Ticks,
+    },
+    /// Rail track was built
+    RailBuilt {
+        company_id: CompanyID,
+        tile: TileIndex,
+        track: Track,
+        rail_type: RailType,
+        tick: Ticks,
+    },
+    /// Rail track was removed
+    RailRemoved {
+        company_id: CompanyID,
+        tile: TileIndex,
+        track: Track,
+        tick: Ticks,
+    },
+    /// Signal was built or modified
+    SignalBuilt {
+        company_id: CompanyID,
+        tile: TileIndex,
+        signal: SignalType,
+        one_way: bool,
         tick: Ticks,
     },
 }
