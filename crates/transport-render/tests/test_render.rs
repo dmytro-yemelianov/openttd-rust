@@ -309,3 +309,106 @@ fn test_software_framebuffer_sprite_rendering() {
     let bmp = fb.to_bmp();
     assert!(bmp.len() > 54);
 }
+
+#[test]
+fn test_export_rendered_scene_image() {
+    use std::fs;
+    use std::path::Path;
+    use transport_render::SoftwareFramebuffer;
+
+    let width = 640;
+    let height = 480;
+    let mut fb = SoftwareFramebuffer::new(width, height);
+    let curated_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sprites/curated");
+    if curated_path.exists() {
+        let _ = fb.atlas.load_curated_assets(&curated_path);
+    }
+
+    fb.begin_frame(width, height, Color::rgb(15, 20, 28));
+
+    let center_x = 320.0;
+    let center_y = 100.0;
+
+    // Painter's sorting: sum = tx + ty
+    for sum in 0..=18 {
+        for tx in 0..=9 {
+            let ty = sum as i32 - tx as i32;
+            if ty < 0 || ty > 9 {
+                continue;
+            }
+
+            let sx = (tx as f32 - ty as f32) * 32.0 + center_x;
+            let sy = (tx as f32 + ty as f32) * 16.0 + center_y;
+
+            let is_water = tx < 4 && ty < 4;
+            let is_dock = (tx == 4 && ty == 2) || (tx == 2 && ty == 4);
+
+            if is_water {
+                fb.draw_sprite(
+                    Vec2::new(sx, sy),
+                    SpriteId::Terrain(TileKind::Water),
+                    0.0,
+                    Color::WHITE,
+                );
+            } else if is_dock {
+                fb.draw_sprite(
+                    Vec2::new(sx, sy),
+                    SpriteId::Terrain(TileKind::Station),
+                    0.0,
+                    Color::WHITE,
+                );
+            } else {
+                fb.draw_sprite(
+                    Vec2::new(sx, sy),
+                    SpriteId::Terrain(TileKind::Grass),
+                    0.0,
+                    Color::WHITE,
+                );
+
+                // Add town buildings
+                if (tx == 6 && ty == 5) || (tx == 7 && ty == 6) {
+                    fb.draw_sprite(
+                        Vec2::new(sx, sy),
+                        SpriteId::Building(BuildingKind::Residential),
+                        10.0,
+                        Color::WHITE,
+                    );
+                } else if tx == 7 && ty == 5 {
+                    fb.draw_sprite(
+                        Vec2::new(sx, sy),
+                        SpriteId::Building(BuildingKind::Commercial),
+                        10.0,
+                        Color::WHITE,
+                    );
+                } else if (tx + ty * 3) % 4 == 0 {
+                    // Trees scattered across the grass
+                    fb.draw_sprite(
+                        Vec2::new(sx, sy),
+                        SpriteId::Terrain(TileKind::Trees),
+                        5.0,
+                        Color::WHITE,
+                    );
+                }
+            }
+
+            // Ferry sailing across the water
+            if tx == 2 && ty == 2 {
+                fb.draw_sprite(
+                    Vec2::new(sx, sy),
+                    SpriteId::Vehicle(VehicleKind::Ship, Heading8::East),
+                    20.0,
+                    Color::WHITE,
+                );
+            }
+        }
+    }
+
+    fb.end_frame();
+
+    let bmp = fb.to_bmp();
+    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let _ = fs::create_dir_all(&out_dir);
+    let out_path = out_dir.join("rendered_scene.bmp");
+    fs::write(&out_path, &bmp).expect("Failed to write rendered_scene.bmp");
+    assert!(out_path.exists());
+}
