@@ -59,4 +59,10 @@ fn test_wasm_engine_exported_api() {
     let cmd_json = r#"{"CreateCompany":{"name":"Test WASM Corp","money":100000,"color":12345}}"#;
     let ok = engine.submit_command_json(cmd_json);
     assert!(ok);
+
+    // Industry querying
+    let ind_count = engine.get_industry_count();
+    assert!(ind_count > 0, "World should contain generated industries");
+    let ind_info = engine.get_industry_info_json(0);
+    assert!(ind_info.contains("rate"), "Industry JSON must contain rate: {ind_info}");
 }

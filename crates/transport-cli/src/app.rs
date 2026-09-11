@@ -339,7 +339,21 @@ impl GameApp {
         }
         out.push_str("=========================================================================\n");
 
-        // 3. Viewport Grid
+        // 3. Industries & Supply Chains Summary (if any present)
+        if !self.world.industries.is_empty() {
+            out.push_str(" INDUSTRIES & SUPPLY CHAINS:\n");
+            let mut ind_list: Vec<_> = self.world.industries.values().collect();
+            ind_list.sort_by_key(|i| i.id.0);
+            for ind in ind_list.iter().take(4) {
+                out.push_str(&format!(
+                    "   • {:<26} Rate: {:>3}/mo | Last Prod: {:>3} | Transported: {:>3}\n",
+                    ind.name, ind.production_rate, ind.last_month_produced, ind.last_month_transported
+                ));
+            }
+            out.push_str("-------------------------------------------------------------------------\n");
+        }
+
+        // 4. Viewport Grid
         out.push_str(&render_terminal_viewport(
             &self.world,
             &self.camera,

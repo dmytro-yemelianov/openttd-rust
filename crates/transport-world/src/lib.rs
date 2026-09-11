@@ -8,12 +8,14 @@
 
 pub mod definitions;
 pub mod entities;
+pub mod industry;
 pub mod map;
 pub mod town;
 pub mod train;
 
 pub use definitions::*;
 pub use entities::*;
+pub use industry::*;
 pub use map::*;
 pub use town::*;
 pub use train::*;

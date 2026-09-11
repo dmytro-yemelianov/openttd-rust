@@ -248,6 +248,32 @@ impl WasmGameSession {
             false
         }
     }
+
+    /// Total count of active industries in the world.
+    pub fn get_industry_count(&self) -> u32 {
+        self.sim.world.industries.len() as u32
+    }
+
+    /// Query industry summary at index as a serialized JSON string.
+    pub fn get_industry_info_json(&self, index: u32) -> String {
+        let mut ind_list: Vec<_> = self.sim.world.industries.values().collect();
+        ind_list.sort_by_key(|i| i.id.0);
+        if let Some(ind) = ind_list.get(index as usize) {
+            format!(
+                r#"{{"id":{},"name":"{}","type":"{:?}","x":{},"y":{},"rate":{},"produced":{},"transported":{}}}"#,
+                ind.id.0,
+                ind.name,
+                ind.industry_type,
+                ind.location.x,
+                ind.location.y,
+                ind.production_rate,
+                ind.last_month_produced,
+                ind.last_month_transported
+            )
+        } else {
+            "{}".to_string()
+        }
+    }
 }
 
 /// WebAssembly-exported game engine binding for canvas hosts and browser applications.
@@ -347,5 +373,15 @@ impl WasmEngine {
     /// Spawn a train consist at the given tile coordinates.
     pub fn spawn_train(&mut self, x: u16, y: u16) -> bool {
         self.session.spawn_train(x, y)
+    }
+
+    /// Total count of active industries.
+    pub fn get_industry_count(&self) -> u32 {
+        self.session.get_industry_count()
+    }
+
+    /// Query industry info at index as JSON.
+    pub fn get_industry_info_json(&self, index: u32) -> String {
+        self.session.get_industry_info_json(index)
     }
 }

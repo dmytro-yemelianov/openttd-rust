@@ -93,6 +93,29 @@ pub fn render_terminal_viewport(
                     TileKind::Trees => {
                         out.push_str(&format!("{ANSI_GREEN}♣ {ANSI_RESET}"));
                     }
+                    TileKind::Industry => {
+                        if let Some(ind) = world.get_industry_at_tile(&tile_idx) {
+                            match ind.industry_type {
+                                transport_types::enum_::IndustryType::CoalMine => {
+                                    out.push_str(&format!("{ANSI_GRAY}⛏️ {ANSI_RESET}"));
+                                }
+                                transport_types::enum_::IndustryType::PowerPlant => {
+                                    out.push_str(&format!("{ANSI_YELLOW}⚡{ANSI_RESET}"));
+                                }
+                                transport_types::enum_::IndustryType::Forest => {
+                                    out.push_str(&format!("{ANSI_GREEN}🌲{ANSI_RESET}"));
+                                }
+                                transport_types::enum_::IndustryType::Sawmill => {
+                                    out.push_str(&format!("{ANSI_YELLOW}🪵 {ANSI_RESET}"));
+                                }
+                                _ => {
+                                    out.push_str(&format!("{ANSI_GRAY}🏭{ANSI_RESET}"));
+                                }
+                            }
+                        } else {
+                            out.push_str(&format!("{ANSI_GRAY}🏭{ANSI_RESET}"));
+                        }
+                    }
                     TileKind::Rail => {
                         if let Some(info) = world.map.get_rail_info(tile_idx) {
                             if info.signal != transport_types::SignalType::None {
@@ -130,7 +153,7 @@ pub fn render_terminal_viewport(
 
     out.push_str("└──────────────────────────────────────────────────────────────────┘\n");
     out.push_str(&format!(
-        " Legend: {ANSI_CYAN_WATER}~~{ANSI_RESET} Water | {ANSI_GREEN}..{ANSI_RESET} Grass | {ANSI_YELLOW}⌂ {ANSI_RESET} Town | {ANSI_YELLOW}⚓ {ANSI_RESET} Dock | {ANSI_GRAY}══{ANSI_RESET} Track | 🚦 Signal | 🚂 Train | 🚃 Wagon\n"
+        " Legend: {ANSI_CYAN_WATER}~~{ANSI_RESET} Water | {ANSI_GREEN}..{ANSI_RESET} Grass | {ANSI_YELLOW}⌂ {ANSI_RESET} Town | {ANSI_GRAY}🏭{ANSI_RESET} Industry | {ANSI_YELLOW}⚓ {ANSI_RESET} Dock | {ANSI_GRAY}══{ANSI_RESET} Track | 🚦 Signal | 🚂 Train\n"
     ));
     out
 }

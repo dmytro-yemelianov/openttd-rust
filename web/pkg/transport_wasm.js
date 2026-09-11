@@ -38,6 +38,31 @@ export class WasmEngine {
         return ret !== 0;
     }
     /**
+     * Total count of active industries.
+     * @returns {number}
+     */
+    get_industry_count() {
+        const ret = wasm.wasmengine_get_industry_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Query industry info at index as JSON.
+     * @param {number} index
+     * @returns {string}
+     */
+    get_industry_info_json(index) {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.wasmengine_get_industry_info_json(this.__wbg_ptr, index);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * Current tick count.
      * @returns {number}
      */

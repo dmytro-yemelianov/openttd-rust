@@ -14,6 +14,7 @@ fn test_deterministic_map_generation_reproducibility() {
         seed: 12345,
         sea_level: 3,
         num_towns: 2,
+        num_industries: 2,
         starting_capital: Money(50_000),
     };
 
@@ -44,6 +45,7 @@ fn test_different_seeds_produce_different_terrain() {
         seed: 11111,
         sea_level: 3,
         num_towns: 2,
+        num_industries: 2,
         starting_capital: Money(50_000),
     };
     let config2 = MapGenConfig {
@@ -51,6 +53,7 @@ fn test_different_seeds_produce_different_terrain() {
         seed: 99999,
         sea_level: 3,
         num_towns: 2,
+        num_industries: 2,
         starting_capital: Money(50_000),
     };
 
@@ -79,6 +82,7 @@ fn test_topology_water_body_reachability() {
         seed: 42,
         sea_level: 4,
         num_towns: 3,
+        num_industries: 2,
         starting_capital: Money(50_000),
     };
 
@@ -120,6 +124,7 @@ fn test_scenario_controller_victory_lifecycle() {
         seed: 42,
         sea_level: 3,
         num_towns: 2,
+        num_industries: 2,
         starting_capital: Money(100_000),
     };
     let mut world = MapGenerator::generate(&config);
@@ -173,6 +178,7 @@ fn test_scenario_controller_defeat_on_timeout() {
         seed: 42,
         sea_level: 3,
         num_towns: 2,
+        num_industries: 2,
         starting_capital: Money(100_000),
     };
     let mut world = MapGenerator::generate(&config);

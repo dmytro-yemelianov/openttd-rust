@@ -19,8 +19,10 @@ export const wasmengine_submit_command_json: (a: number, b: number, c: number) =
 export const wasmengine_build_rail: (a: number, b: number, c: number, d: number) => number;
 export const wasmengine_build_signal: (a: number, b: number, c: number, d: number, e: number) => number;
 export const wasmengine_spawn_train: (a: number, b: number, c: number) => number;
+export const wasmengine_get_industry_count: (a: number) => number;
+export const wasmengine_get_industry_info_json: (a: number, b: number) => [number, number];
 export const __wbindgen_externrefs: WebAssembly.Table;
+export const __wbindgen_free: (a: number, b: number, c: number) => void;
 export const __wbindgen_malloc: (a: number, b: number) => number;
 export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
-export const __wbindgen_free: (a: number, b: number, c: number) => void;
 export const __wbindgen_start: () => void;

@@ -202,3 +202,80 @@ pub enum AuthorizationEvidenceType {
     /// Biometric verification
     Biometric,
 }
+
+/// Industry classification based on OpenTTD industry taxonomy.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub enum IndustryType {
+    // Primary extractive industries (raw materials)
+    CoalMine,
+    Forest,
+    OilWells,
+    IronOreMine,
+    Farm,
+
+    // Secondary processing / consuming industries
+    PowerPlant,
+    Sawmill,
+    OilRefinery,
+    SteelMill,
+    Factory,
+}
+
+impl IndustryType {
+    /// Returns the behavior model for this industry type.
+    pub fn behavior(&self) -> IndustryBehavior {
+        match self {
+            Self::CoalMine | Self::Forest | Self::OilWells | Self::IronOreMine | Self::Farm => {
+                IndustryBehavior::PrimaryProducer
+            }
+            Self::PowerPlant => IndustryBehavior::Consumer,
+            Self::Sawmill | Self::OilRefinery | Self::SteelMill | Self::Factory => {
+                IndustryBehavior::SecondaryProcessor
+            }
+        }
+    }
+
+    /// Returns standard produced cargo types for this industry.
+    pub fn default_produced_cargos(&self) -> Vec<crate::id::CargoType> {
+        match self {
+            Self::CoalMine => vec![crate::id::CargoType::COAL],
+            Self::Forest => vec![crate::id::CargoType::WOOD],
+            Self::OilWells => vec![crate::id::CargoType::OIL],
+            Self::IronOreMine => vec![crate::id::CargoType::IRON_ORE],
+            Self::Farm => vec![crate::id::CargoType::GRAIN],
+            Self::Sawmill | Self::OilRefinery | Self::Factory => vec![crate::id::CargoType::GOODS],
+            Self::SteelMill => vec![crate::id::CargoType::STEEL],
+            Self::PowerPlant => vec![],
+        }
+    }
+
+    /// Returns standard accepted cargo types for this industry.
+    pub fn default_accepted_cargos(&self) -> Vec<crate::id::CargoType> {
+        match self {
+            Self::PowerPlant => vec![crate::id::CargoType::COAL, crate::id::CargoType::OIL],
+            Self::Sawmill => vec![crate::id::CargoType::WOOD],
+            Self::OilRefinery => vec![crate::id::CargoType::OIL],
+            Self::SteelMill => vec![crate::id::CargoType::IRON_ORE],
+            Self::Factory => vec![
+                crate::id::CargoType::STEEL,
+                crate::id::CargoType::GRAIN,
+                crate::id::CargoType::WOOD,
+            ],
+            Self::CoalMine | Self::Forest | Self::OilWells | Self::IronOreMine | Self::Farm => {
+                vec![]
+            }
+        }
+    }
+}
+
+/// Operational behavior mode of an industry.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub enum IndustryBehavior {
+    /// Extractive producer: periodically produces raw resources without requiring inputs.
+    PrimaryProducer,
+    /// Converter / processor: accepts raw inputs and converts them to finished goods.
+    SecondaryProcessor,
+    /// Terminal consumer: accepts goods/raw materials without producing freight.
+    Consumer,
+}
+

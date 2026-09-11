@@ -22,11 +22,14 @@ use std::collections::{HashMap, VecDeque};
 use transport_types::enum_::{OrderType, VehicleState};
 use transport_types::unit::{CargoAmount, Money, Ticks};
 use transport_types::{
-    BuildingID, CargoType, CompanyID, EngineID, OrderIndex, OrderListID, StationID, TileIndex,
-    TownID, VehicleID,
+    BuildingID, CargoType, CompanyID, EngineID, IndustryID, OrderIndex, OrderListID, StationID,
+    TileIndex, TownID, VehicleID,
 };
 use transport_world::map::{Map, MapSize};
-use transport_world::{definitions::*, entities::*, town::*};
+use transport_world::{definitions::*, entities::*, industry::*, town::*};
+
+/// Simulation tick duration of a standard economic accounting month
+pub const TICKS_PER_MONTH: u32 = 100;
 
 /// Command queue entry for the simulation agentic loop
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,10 +164,15 @@ pub struct World {
     pub towns: HashMap<TownID, Town>,
     pub buildings: HashMap<BuildingID, Building>,
     #[serde(default)]
+    pub industries: HashMap<IndustryID, Industry>,
+    #[serde(default)]
     pub train_consists: HashMap<VehicleID, transport_world::train::TrainConsist>,
     /// Derived spatial lookup mapping tile indices to station IDs
     #[serde(skip)]
     pub tile_to_station: HashMap<TileIndex, StationID>,
+    /// Derived spatial lookup mapping tile indices to industry IDs
+    #[serde(skip)]
+    pub tile_to_industry: HashMap<TileIndex, IndustryID>,
     // TODO: more fields (economy, climate, etc.)
 }
 
@@ -215,7 +223,9 @@ impl World {
             money_scale: 100, // 1.00 scale
             towns: HashMap::new(),
             buildings: HashMap::new(),
+            industries: HashMap::new(),
             tile_to_station: HashMap::new(),
+            tile_to_industry: HashMap::new(),
         }
     }
 
@@ -239,7 +249,7 @@ impl World {
         self.stations.get(id)
     }
 
-    /// Rebuild derived spatial index mapping tiles to stations
+    /// Rebuild derived spatial index mapping tiles to stations and industries
     pub fn rebuild_derived_indexes(&mut self) {
         self.tile_to_station.clear();
         for (station_id, station) in &self.stations {
@@ -247,6 +257,100 @@ impl World {
                 self.tile_to_station.insert(*tile, *station_id);
             }
         }
+        self.tile_to_industry.clear();
+        for (industry_id, industry) in &self.industries {
+            for tile in industry.tiles() {
+                self.tile_to_industry.insert(tile, *industry_id);
+            }
+        }
+    }
+
+    /// Add an industry to the world and index its footprint tiles
+    pub fn add_industry(&mut self, industry: Industry) {
+        let id = industry.id;
+        for tile in industry.tiles() {
+            self.tile_to_industry.insert(tile, id);
+        }
+        self.industries.insert(id, industry);
+    }
+
+    /// Get industry at specific tile (using derived spatial lookup)
+    pub fn get_industry_at_tile(&self, tile: &TileIndex) -> Option<&Industry> {
+        self.tile_to_industry
+            .get(tile)
+            .and_then(|id| self.industries.get(id))
+    }
+
+    /// Find all stations whose catchment (Chebyshev radius 3) overlaps the given industry footprint
+    pub fn stations_covering_industry(&self, industry: &Industry) -> Vec<StationID> {
+        let mut covering = Vec::new();
+        let ind_tiles = industry.tiles();
+        for (&sid, station) in &self.stations {
+            let mut overlaps = false;
+            for s_tile in &station.tiles {
+                for i_tile in &ind_tiles {
+                    let dx = (s_tile.x as i32 - i_tile.x as i32).abs();
+                    let dy = (s_tile.y as i32 - i_tile.y as i32).abs();
+                    if dx <= 3 && dy <= 3 {
+                        overlaps = true;
+                        break;
+                    }
+                }
+                if overlaps {
+                    break;
+                }
+            }
+            if overlaps {
+                covering.push(sid);
+            }
+        }
+        covering
+    }
+
+    /// Find all industries within catchment (Chebyshev radius 3) of the given station
+    pub fn industries_covered_by_station(&self, station: &Station) -> Vec<IndustryID> {
+        let mut covered = Vec::new();
+        for (&iid, industry) in &self.industries {
+            let ind_tiles = industry.tiles();
+            let mut overlaps = false;
+            for s_tile in &station.tiles {
+                for i_tile in &ind_tiles {
+                    let dx = (s_tile.x as i32 - i_tile.x as i32).abs();
+                    let dy = (s_tile.y as i32 - i_tile.y as i32).abs();
+                    if dx <= 3 && dy <= 3 {
+                        overlaps = true;
+                        break;
+                    }
+                }
+                if overlaps {
+                    break;
+                }
+            }
+            if overlaps {
+                covered.push(iid);
+            }
+        }
+        covered
+    }
+
+    /// Find all towns within catchment (Chebyshev radius 4) of the given station
+    pub fn towns_covered_by_station(&self, station: &Station) -> Vec<TownID> {
+        let mut covered = Vec::new();
+        for (&tid, town) in &self.towns {
+            let mut overlaps = false;
+            for s_tile in &station.tiles {
+                let dx = (s_tile.x as i32 - town.center.x as i32).abs();
+                let dy = (s_tile.y as i32 - town.center.y as i32).abs();
+                if dx <= 4 && dy <= 4 {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if overlaps {
+                covered.push(tid);
+            }
+        }
+        covered
     }
 
     /// Get station at specific tile (using derived spatial lookup)
@@ -488,6 +592,11 @@ impl Simulator {
 
         // Step 5: Advance tick counter
         self.world.advance_tick();
+
+        // Step 6: Process monthly industry and town economic cycles
+        if self.world.tick.0 % TICKS_PER_MONTH == 0 {
+            self.process_monthly_industry_cycle();
+        }
     }
 
     /// Unified command handler for both immediate and queued commands.
@@ -1217,6 +1326,31 @@ impl Simulator {
                         station.goods.push(g);
                     }
                 }
+
+                // Deliver cargo to covered industries accepting it
+                if let Some(station) = self.world.stations.get(&station_id) {
+                    let covered_industries = self.world.industries_covered_by_station(station);
+                    for iid in covered_industries {
+                        if let Some(ind) = self.world.industries.get_mut(&iid) {
+                            if ind.accepts_cargo(cargo_type) {
+                                ind.receive_cargo(cargo_type, amount);
+                            }
+                        }
+                    }
+
+                    // If delivered to a station covering a town and cargo is GOODS, boost town freight
+                    if cargo_type == CargoType::GOODS {
+                        let covered_towns = self.world.towns_covered_by_station(station);
+                        for tid in covered_towns {
+                            if let Some(town) = self.world.towns.get_mut(&tid) {
+                                town.goods_delivered_this_month = town
+                                    .goods_delivered_this_month
+                                    .saturating_add(amount.0);
+                            }
+                        }
+                    }
+                }
+
                 // Revenue: 10 per cargo unit delivered
                 let revenue = Money(amount.0 as i64 * 10);
                 if let Some(company) = self.world.companies.get_mut(&company_id) {
@@ -1266,6 +1400,91 @@ impl Simulator {
         // For each person aboard a vehicle, check their journey progress
         // TODO: Implement person transport logic
         Ok(())
+    }
+
+    /// Process monthly industry production, station catchment distribution,
+    /// secondary raw material conversion, and town growth pulses.
+    pub fn process_monthly_industry_cycle(&mut self) {
+        // Deterministic industry iteration order
+        let mut ind_ids: Vec<IndustryID> = self.world.industries.keys().copied().collect();
+        ind_ids.sort_unstable();
+
+        for iid in ind_ids {
+            let covering_stations = match self.world.industries.get(&iid) {
+                Some(ind) => self.world.stations_covering_industry(ind),
+                None => continue,
+            };
+            let generated = match self.world.industries.get_mut(&iid) {
+                Some(ind) => ind.process_cycle(),
+                None => continue,
+            };
+
+            let mut total_transported = 0u32;
+
+            if !covering_stations.is_empty() && !generated.is_empty() {
+                // Distribute generated cargo among covering stations according to station rating
+                for (cargo_type, amount) in generated {
+                    if amount.0 == 0 {
+                        continue;
+                    }
+                    let share_per_station = amount.0 / covering_stations.len() as u32;
+                    let remainder = amount.0 % covering_stations.len() as u32;
+
+                    for (idx, &sid) in covering_stations.iter().enumerate() {
+                        let station_share = if idx == 0 {
+                            share_per_station + remainder
+                        } else {
+                            share_per_station
+                        };
+
+                        if station_share > 0 {
+                            if let Some(station) = self.world.stations.get_mut(&sid) {
+                                let rating = station
+                                    .get_goods(cargo_type)
+                                    .map(|g| g.rating)
+                                    .unwrap_or(130);
+                                let captured = ((station_share as u64 * rating as u64) / 255) as u32;
+                                if captured > 0 {
+                                    station.add_waiting_cargo(cargo_type, CargoAmount(captured));
+                                    total_transported = total_transported.saturating_add(captured);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Update production rate fluctuation based on transported volume
+            if let Some(ind) = self.world.industries.get_mut(&iid) {
+                ind.update_production_fluctuation(total_transported.min(u16::MAX as u32) as u16);
+            }
+        }
+
+        // Evaluate town monthly growth pulses
+        let mut town_ids: Vec<TownID> = self.world.towns.keys().copied().collect();
+        town_ids.sort_unstable();
+
+        let mut next_building_id = BuildingID(
+            self.world.buildings.keys().map(|b| b.0).max().unwrap_or(0) + 1,
+        );
+
+        for tid in town_ids {
+            let mut town = match self.world.towns.remove(&tid) {
+                Some(t) => t,
+                None => continue,
+            };
+
+            if let Some(new_building) = town.evaluate_growth(
+                &mut self.world.map,
+                next_building_id,
+                &self.world.buildings,
+            ) {
+                self.world.buildings.insert(next_building_id, new_building);
+                next_building_id = BuildingID(next_building_id.0 + 1);
+            }
+
+            self.world.towns.insert(tid, town);
+        }
     }
 }
 

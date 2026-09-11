@@ -41,6 +41,15 @@ impl OrderIndex {
 pub struct CargoType(pub u16);
 impl CargoType {
     pub const INVALID: Self = Self(u16::MAX);
+    pub const PASSENGERS: Self = Self(0);
+    pub const COAL: Self = Self(1);
+    pub const MAIL: Self = Self(2);
+    pub const OIL: Self = Self(3);
+    pub const GOODS: Self = Self(4);
+    pub const GRAIN: Self = Self(5);
+    pub const WOOD: Self = Self(6);
+    pub const IRON_ORE: Self = Self(7);
+    pub const STEEL: Self = Self(8);
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -82,6 +91,12 @@ impl TownID {
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub struct BuildingID(pub u32);
 impl BuildingID {
+    pub const INVALID: Self = Self(u32::MAX);
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+pub struct IndustryID(pub u32);
+impl IndustryID {
     pub const INVALID: Self = Self(u32::MAX);
 }
 
@@ -183,6 +198,24 @@ impl IsValid for AssignmentID {
 impl IsValid for EngineID {
     fn is_valid(&self) -> bool {
         self.0 != EngineID::INVALID.0
+    }
+}
+
+impl IsValid for TownID {
+    fn is_valid(&self) -> bool {
+        self.0 != TownID::INVALID.0
+    }
+}
+
+impl IsValid for BuildingID {
+    fn is_valid(&self) -> bool {
+        self.0 != BuildingID::INVALID.0
+    }
+}
+
+impl IsValid for IndustryID {
+    fn is_valid(&self) -> bool {
+        self.0 != IndustryID::INVALID.0
     }
 }
 

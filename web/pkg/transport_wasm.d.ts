@@ -16,6 +16,14 @@ export class WasmEngine {
      */
     build_signal(x: number, y: number, signal_type: number, one_way: boolean): boolean;
     /**
+     * Total count of active industries.
+     */
+    get_industry_count(): number;
+    /**
+     * Query industry info at index as JSON.
+     */
+    get_industry_info_json(index: number): string;
+    /**
      * Current tick count.
      */
     get_tick(): number;
@@ -99,10 +107,12 @@ export interface InitOutput {
     readonly wasmengine_build_rail: (a: number, b: number, c: number, d: number) => number;
     readonly wasmengine_build_signal: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly wasmengine_spawn_train: (a: number, b: number, c: number) => number;
+    readonly wasmengine_get_industry_count: (a: number) => number;
+    readonly wasmengine_get_industry_info_json: (a: number, b: number) => [number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
-    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_start: () => void;
 }
 
