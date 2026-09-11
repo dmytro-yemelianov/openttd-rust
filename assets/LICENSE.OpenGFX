@@ -1,0 +1,11 @@
+OpenGFX - Open-source graphics base set for OpenTTD
+License: GNU General Public License version 2.0 (GPL-2.0)
+Copyright (C) 2008-2024 by the OpenGFX team and individual contributors:
+  - Planetmaker
+  - DanMacK
+  - Zephyris
+  - Frosch
+  - Lord Aro
+  - and other OpenGFX contributors (see https://github.com/OpenTTD/OpenGFX).
+
+All sprites in `assets/sprites/` are distributed under the terms of the GNU General Public License v2.

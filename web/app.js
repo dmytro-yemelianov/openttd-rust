@@ -3,6 +3,18 @@
   const canvas = document.getElementById("gameCanvas");
   const ctx = canvas.getContext("2d");
 
+  function resizeCanvas() {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      if (canvas.width !== Math.floor(rect.width) || canvas.height !== Math.floor(rect.height)) {
+        canvas.width = Math.floor(rect.width);
+        canvas.height = Math.floor(rect.height);
+      }
+    }
+  }
+  window.addEventListener("resize", resizeCanvas);
+  resizeCanvas();
+
   let isPlaying = true;
   let tick = 0;
   let zoom = 1.0;
@@ -14,8 +26,34 @@
 
   const MAP_W = 32;
   const MAP_H = 32;
-  const TILE_W = 48;
-  const TILE_H = 24;
+  const TILE_W = 64;
+  const TILE_H = 32;
+
+  // Preload OpenGFX Sprite Assets
+  const sprites = {};
+  const spriteSources = {
+    grass: "assets/sprites/tile_grass.png",
+    water: "assets/sprites/tile_water.png",
+    house: "assets/sprites/building_house.png",
+    office: "assets/sprites/building_office.png",
+    dock: "assets/sprites/station_dock.png",
+    ship: "assets/sprites/vehicle_ship.png",
+    tree: "assets/sprites/tree.png",
+  };
+
+  let loadedSpritesCount = 0;
+  const totalSprites = Object.keys(spriteSources).length;
+  for (const [key, src] of Object.entries(spriteSources)) {
+    const img = new Image();
+    img.src = src;
+    img.onload = () => {
+      loadedSpritesCount++;
+      sprites[key] = img;
+    };
+    img.onerror = () => {
+      console.warn(`Failed to load sprite: ${src}`);
+    };
+  }
 
   // Generate deterministic heightmap matching openttd-rust integer generator
   const terrain = [];
@@ -24,9 +62,11 @@
     for (let x = 0; x < MAP_W; x++) {
       const distToCenter = Math.hypot(x - 16, y - 16);
       const isWater = distToCenter > 13 || (x < 10 && y < 10);
-      const isTown = (x === 16 && y === 16) || (x === 22 && y === 18);
+      const isTown = (x === 16 && y === 16) || (x === 22 && y === 18) || (x === 17 && y === 16);
+      const isOffice = (x === 22 && y === 18);
       const isDock = (x === 10 && y === 11) || (x === 18 && y === 24);
-      terrain[y][x] = { isWater, isTown, isDock };
+      const isTree = !isWater && !isTown && !isDock && ((x * 7 + y * 13) % 9 === 0);
+      terrain[y][x] = { isWater, isTown, isOffice, isDock, isTree };
     }
   }
 
@@ -63,6 +103,7 @@
   }
 
   function render() {
+    ctx.imageSmoothingEnabled = false;
     ctx.fillStyle = "#090d13";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -80,35 +121,66 @@
 
         // Frustum cull
         if (
-          screen.x < -tw ||
-          screen.x > canvas.width + tw ||
-          screen.y < -th ||
-          screen.y > canvas.height + th
+          screen.x < -tw * 2 ||
+          screen.x > canvas.width + tw * 2 ||
+          screen.y < -th * 2 ||
+          screen.y > canvas.height + th * 2
         ) {
           continue;
         }
 
         if (tile.isWater) {
-          drawDiamond(screen.x, screen.y, tw, th, "#1e40af", "#1d4ed8");
+          if (sprites.water) {
+            ctx.drawImage(sprites.water, screen.x - tw / 2, screen.y - th / 2, tw, th);
+          } else {
+            drawDiamond(screen.x, screen.y, tw, th, "#1e40af", "#1d4ed8");
+          }
         } else if (tile.isDock) {
-          drawDiamond(screen.x, screen.y, tw, th, "#d97706", "#b45309");
-        } else if (tile.isTown) {
-          drawDiamond(screen.x, screen.y, tw, th, "#eab308", "#ca8a04");
-          // Building block
-          ctx.fillStyle = "#f59e0b";
-          ctx.fillRect(screen.x - tw / 4, screen.y - th - 8, tw / 2, th + 8);
+          if (sprites.dock) {
+            ctx.drawImage(sprites.dock, screen.x - tw / 2, screen.y - th / 2, tw, th);
+          } else {
+            drawDiamond(screen.x, screen.y, tw, th, "#d97706", "#b45309");
+          }
         } else {
-          drawDiamond(screen.x, screen.y, tw, th, "#15803d", "#166534");
+          // Grass ground base
+          if (sprites.grass) {
+            ctx.drawImage(sprites.grass, screen.x - tw / 2, screen.y - th / 2, tw, th);
+          } else {
+            drawDiamond(screen.x, screen.y, tw, th, "#15803d", "#166534");
+          }
+
+          // Elevated buildings or trees on top of grass
+          if (tile.isTown) {
+            const buildingSprite = tile.isOffice ? sprites.office : sprites.house;
+            if (buildingSprite) {
+              const bw = tw;
+              const bh = tw; // 64x64 aspect ratio
+              ctx.drawImage(buildingSprite, screen.x - bw / 2, screen.y - (3 * bh) / 4, bw, bh);
+            } else {
+              ctx.fillStyle = "#f59e0b";
+              ctx.fillRect(screen.x - tw / 4, screen.y - th - 8, tw / 2, th + 8);
+            }
+          } else if (tile.isTree && sprites.tree) {
+            const treeW = (48 / 64) * tw;
+            const treeH = (37 / 32) * th;
+            ctx.drawImage(sprites.tree, screen.x - treeW / 2, screen.y - treeH + th / 4, treeW, treeH);
+          }
         }
       }
     }
 
     // Render Sub-tick Interpolated Ship
     const shipPos = worldToScreen(ship.x, ship.y);
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.arc(shipPos.x, shipPos.y - 4, 6 * zoom, 0, Math.PI * 2);
-    ctx.fill();
+    if (sprites.ship) {
+      const sw = tw;
+      const sh = th;
+      ctx.drawImage(sprites.ship, shipPos.x - sw / 2, shipPos.y - sh / 2, sw, sh);
+    } else {
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(shipPos.x, shipPos.y - 4, 6 * zoom, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.fillStyle = "#ef4444";
     ctx.font = `${Math.max(10, Math.floor(12 * zoom))}px sans-serif`;
     ctx.fillText("🚢 Ferry", shipPos.x + 8, shipPos.y - 2);

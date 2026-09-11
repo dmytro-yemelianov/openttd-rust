@@ -1,3 +1,4 @@
+use crate::atlas::SpriteAtlas;
 use crate::backend::{Color, RenderBackend, ScreenRect, SpriteId, Vec2};
 
 /// Pure in-memory software rasterizer implementing `RenderBackend`.
@@ -7,6 +8,7 @@ pub struct SoftwareFramebuffer {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u32>, // 0xAARRGGBB format
+    pub atlas: SpriteAtlas,
 }
 
 impl SoftwareFramebuffer {
@@ -15,24 +17,25 @@ impl SoftwareFramebuffer {
             width,
             height,
             pixels: vec![0xFF000000; (width * height) as usize],
+            atlas: SpriteAtlas::with_builtin_fallback(),
         }
     }
 
-    /// Set a pixel at (x, y) with bounds checking and alpha blending.
+    /// Set a pixel with bounds checking and alpha blending directly on a buffer.
     #[inline]
-    pub fn set_pixel(&mut self, x: i32, y: i32, color: Color) {
-        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+    pub fn blend_pixel(pixels: &mut [u32], width: u32, height: u32, x: i32, y: i32, color: Color) {
+        if x < 0 || y < 0 || x >= width as i32 || y >= height as i32 {
             return;
         }
-        let idx = (y as usize) * (self.width as usize) + (x as usize);
+        let idx = (y as usize) * (width as usize) + (x as usize);
         if color.a == 255 {
-            self.pixels[idx] = ((color.a as u32) << 24)
+            pixels[idx] = ((color.a as u32) << 24)
                 | ((color.r as u32) << 16)
                 | ((color.g as u32) << 8)
                 | (color.b as u32);
         } else if color.a > 0 {
             // Alpha blend over existing pixel
-            let prev = self.pixels[idx];
+            let prev = pixels[idx];
             let pr = (prev >> 16) & 0xFF;
             let pg = (prev >> 8) & 0xFF;
             let pb = prev & 0xFF;
@@ -44,8 +47,14 @@ impl SoftwareFramebuffer {
             let g = (color.g as u32 * alpha + pg * inv_a) / 255;
             let b = (color.b as u32 * alpha + pb * inv_a) / 255;
 
-            self.pixels[idx] = (0xFF << 24) | (r << 16) | (g << 8) | b;
+            pixels[idx] = (0xFF << 24) | (r << 16) | (g << 8) | b;
         }
+    }
+
+    /// Set a pixel at (x, y) with bounds checking and alpha blending.
+    #[inline]
+    pub fn set_pixel(&mut self, x: i32, y: i32, color: Color) {
+        Self::blend_pixel(&mut self.pixels, self.width, self.height, x, y, color);
     }
 
     /// Draw a filled 2:1 isometric diamond representing a terrain tile.
@@ -137,6 +146,36 @@ impl RenderBackend for SoftwareFramebuffer {
     }
 
     fn draw_sprite(&mut self, pos: Vec2, sprite: SpriteId, _depth: f32, tint: Color) {
+        // 1. Check if sprite exists in atlas
+        if let Some(bitmap) = self.atlas.get(&sprite) {
+            let start_x = pos.x as i32 - bitmap.origin_x;
+            let start_y = pos.y as i32 - bitmap.origin_y;
+            let w = self.width;
+            let h = self.height;
+
+            for sy in 0..bitmap.height as i32 {
+                for sx in 0..bitmap.width as i32 {
+                    let pixel = bitmap.pixels[(sy as usize * bitmap.width as usize) + sx as usize];
+                    let a = ((pixel >> 24) & 0xFF) as u8;
+                    if a > 0 {
+                        let r = ((pixel >> 16) & 0xFF) as u8;
+                        let g = ((pixel >> 8) & 0xFF) as u8;
+                        let b = (pixel & 0xFF) as u8;
+                        Self::blend_pixel(
+                            &mut self.pixels,
+                            w,
+                            h,
+                            start_x + sx,
+                            start_y + sy,
+                            Color::rgba(r, g, b, a),
+                        );
+                    }
+                }
+            }
+            return;
+        }
+
+        // 2. Procedural fallback
         let cx = pos.x as i32;
         let cy = pos.y as i32;
 
@@ -154,7 +193,6 @@ impl RenderBackend for SoftwareFramebuffer {
                 self.draw_isometric_diamond(cx, cy, 16, 8, col);
             }
             SpriteId::Building(_) => {
-                // Draw 3D-ish building block
                 self.draw_isometric_diamond(cx, cy, 12, 6, Color::rgba(200, 160, 80, 255));
                 for dy in 0..12 {
                     self.set_pixel(cx - 10, cy - dy, Color::rgba(140, 100, 40, 255));
@@ -166,7 +204,6 @@ impl RenderBackend for SoftwareFramebuffer {
                     transport_types::enum_::VehicleKind::Ship => Color::rgba(240, 240, 255, 255),
                     _ => Color::rgba(220, 40, 40, 255),
                 };
-                // Draw 6x6 vehicle marker
                 for dy in -3..=3 {
                     for dx in -3..=3 {
                         self.set_pixel(cx + dx, cy + dy, vcol);

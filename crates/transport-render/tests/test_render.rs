@@ -238,3 +238,74 @@ fn test_software_framebuffer_ppm_and_bmp() {
     assert!(bmp.starts_with(b"BM"));
     assert_eq!(bmp.len(), 54 + (64 * 3) * 48);
 }
+
+#[test]
+fn test_sprite_atlas_load_curated_and_fallback() {
+    use std::path::Path;
+    use transport_render::atlas::SpriteAtlas;
+
+    // Test fallback atlas creation
+    let fallback = SpriteAtlas::with_builtin_fallback();
+    assert!(fallback.get(&SpriteId::Terrain(TileKind::Grass)).is_some());
+    assert!(fallback.get(&SpriteId::Terrain(TileKind::Water)).is_some());
+    assert!(fallback
+        .get(&SpriteId::Vehicle(VehicleKind::Ship, Heading8::North))
+        .is_some());
+
+    // Test loading curated assets from disk
+    let curated_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sprites/curated");
+    if curated_path.exists() {
+        let mut atlas = SpriteAtlas::new();
+        let loaded = atlas
+            .load_curated_assets(&curated_path)
+            .expect("Loading curated assets must succeed");
+        assert!(loaded >= 6, "Must load at least 6 curated sprites");
+
+        let grass_bmp = atlas
+            .get(&SpriteId::Terrain(TileKind::Grass))
+            .expect("Grass sprite must be present");
+        assert_eq!(grass_bmp.width, 64);
+        assert_eq!(grass_bmp.height, 32);
+        assert_eq!(grass_bmp.origin_x, 32);
+        assert_eq!(grass_bmp.origin_y, 16);
+    }
+}
+
+#[test]
+fn test_software_framebuffer_sprite_rendering() {
+    use std::path::Path;
+    use transport_render::SoftwareFramebuffer;
+
+    let mut fb = SoftwareFramebuffer::new(128, 128);
+    let curated_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sprites/curated");
+    if curated_path.exists() {
+        let _ = fb.atlas.load_curated_assets(&curated_path);
+    }
+
+    fb.begin_frame(128, 128, Color::BLACK);
+    // Draw grass sprite at center
+    fb.draw_sprite(
+        Vec2::new(64.0, 64.0),
+        SpriteId::Terrain(TileKind::Grass),
+        0.0,
+        Color::WHITE,
+    );
+    // Draw ship sprite
+    fb.draw_sprite(
+        Vec2::new(64.0, 50.0),
+        SpriteId::Vehicle(VehicleKind::Ship, Heading8::East),
+        10.0,
+        Color::WHITE,
+    );
+    fb.end_frame();
+
+    // Check that non-background pixels were drawn
+    let non_black_count = fb.pixels.iter().filter(|&&p| p != 0xFF000000).count();
+    assert!(
+        non_black_count > 100,
+        "Framebuffer should contain rendered sprite pixels, got {non_black_count}"
+    );
+
+    let bmp = fb.to_bmp();
+    assert!(bmp.len() > 54);
+}

@@ -7,6 +7,7 @@
 //! Any visual client (Terminal ANSI, WebGL/Canvas, WGPU, Godot, etc.) implements
 //! the [`RenderBackend`] trait to display the simulation.
 
+pub mod atlas;
 pub mod backend;
 pub mod camera;
 pub mod depth;
@@ -14,6 +15,7 @@ pub mod interpolator;
 pub mod scene;
 pub mod software;
 
+pub use atlas::*;
 pub use backend::*;
 pub use camera::*;
 pub use depth::*;
