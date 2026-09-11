@@ -7,6 +7,7 @@ import Transport.RingBuffer
 import Transport.PeepEconomy
 import Transport.Render
 import Transport.Atlas
+import Transport.WorldRender
 import Transport.Tools
 import Transport.Scenario
 import Transport.Dashboard

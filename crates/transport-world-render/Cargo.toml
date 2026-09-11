@@ -1,0 +1,15 @@
+[package]
+name = "transport-world-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+transport-types = { path = "../transport-types" }
+transport-world = { path = "../transport-world" }
+transport-render = { path = "../transport-render" }
+tracing = { workspace = true }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }

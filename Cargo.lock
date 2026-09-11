@@ -449,6 +449,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "transport-world-render"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "serde",
+ "tracing",
+ "transport-render",
+ "transport-types",
+ "transport-world",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -332,8 +332,8 @@ fn test_export_rendered_scene_image() {
     // Painter's sorting: sum = tx + ty
     for sum in 0..=18 {
         for tx in 0..=9 {
-            let ty = sum as i32 - tx as i32;
-            if ty < 0 || ty > 9 {
+            let ty = sum - tx;
+            if !(0..=9).contains(&ty) {
                 continue;
             }
 
