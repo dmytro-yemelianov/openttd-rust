@@ -192,6 +192,12 @@ impl RenderBackend for SoftwareFramebuffer {
                 };
                 self.draw_isometric_diamond(cx, cy, 16, 8, col);
             }
+            SpriteId::SlopeGrass(_) => {
+                self.draw_isometric_diamond(cx, cy, 16, 8, Color::rgba(50, 180, 50, 255));
+            }
+            SpriteId::SlopeShore(_) => {
+                self.draw_isometric_diamond(cx, cy, 16, 8, Color::rgba(160, 140, 90, 255));
+            }
             SpriteId::Building(_) => {
                 self.draw_isometric_diamond(cx, cy, 12, 6, Color::rgba(200, 160, 80, 255));
                 for dy in 0..12 {

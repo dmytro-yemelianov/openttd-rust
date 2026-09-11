@@ -126,6 +126,8 @@ impl Heading8 {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SpriteId {
     Terrain(TileKind),
+    SlopeGrass(u8),
+    SlopeShore(u8),
     Vehicle(VehicleKind, Heading8),
     Building(BuildingKind),
     Station(StationID),

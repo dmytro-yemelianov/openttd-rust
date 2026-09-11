@@ -102,12 +102,23 @@ impl SpriteAtlas {
 
         // 64x32 Grass Diamond fallback
         let grass = Self::create_diamond_bitmap(64, 32, (32, 16), 0xFF2E8B2E);
-        atlas.register(SpriteId::Terrain(TileKind::Grass), grass);
+        atlas.register(SpriteId::Terrain(TileKind::Grass), grass.clone());
 
         // 64x32 Water Diamond fallback
         let water = Self::create_diamond_bitmap(64, 32, (32, 16), 0xFF1E6BA8);
         atlas.register(SpriteId::Terrain(TileKind::Water), water.clone());
         atlas.register(SpriteId::WaterSurface, water);
+
+        // 64x32 Shore/Clear Diamond fallback
+        let clear = Self::create_diamond_bitmap(64, 32, (32, 16), 0xFFE2C9A5);
+        atlas.register(SpriteId::Terrain(TileKind::Clear), clear.clone());
+
+        for i in 0..19 {
+            atlas.register(SpriteId::SlopeGrass(i), grass.clone());
+        }
+        for i in 0..8 {
+            atlas.register(SpriteId::SlopeShore(i), clear.clone());
+        }
 
         // 64x64 House fallback
         let mut house_pixels = vec![0u32; 64 * 64];
@@ -267,6 +278,55 @@ impl SpriteAtlas {
             let bmp = SpriteBitmap::from_png_bytes(&bytes, (24, 28))?;
             self.register(SpriteId::Terrain(TileKind::Trees), bmp);
             loaded += 1;
+        }
+
+        let shore_path = base_dir.join("tile_shore.png");
+        if shore_path.exists() {
+            let bytes = fs::read(&shore_path).map_err(|e| e.to_string())?;
+            let bmp = SpriteBitmap::from_png_bytes(&bytes, (32, 16))?;
+            self.register(SpriteId::Terrain(TileKind::Clear), bmp);
+            loaded += 1;
+        }
+
+        let slopes_dir = base_dir.join("slopes");
+        if slopes_dir.exists() {
+            for i in 0..19u8 {
+                let p = slopes_dir.join(format!("slope_{i}.png"));
+                if p.exists() {
+                    if let Ok(bytes) = fs::read(&p) {
+                        let y_offset = match i {
+                            8..=14 | 17..=18 => -8,
+                            15 => -16,
+                            _ => 0,
+                        };
+                        let origin_y = 16 - y_offset;
+                        if let Ok(bmp) = SpriteBitmap::from_png_bytes(&bytes, (32, origin_y)) {
+                            self.register(SpriteId::SlopeGrass(i), bmp);
+                            loaded += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let shore_dir = base_dir.join("shore");
+        if shore_dir.exists() {
+            for i in 0..8u8 {
+                let p = shore_dir.join(format!("shore_{i}.png"));
+                if p.exists() {
+                    if let Ok(bytes) = fs::read(&p) {
+                        let y_offset = match i {
+                            3 | 5 | 7 => -8,
+                            _ => 0,
+                        };
+                        let origin_y = 16 - y_offset;
+                        if let Ok(bmp) = SpriteBitmap::from_png_bytes(&bytes, (32, origin_y)) {
+                            self.register(SpriteId::SlopeShore(i), bmp);
+                            loaded += 1;
+                        }
+                    }
+                }
+            }
         }
 
         Ok(loaded)

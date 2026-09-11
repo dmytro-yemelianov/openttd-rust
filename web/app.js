@@ -55,6 +55,20 @@
     };
   }
 
+  sprites.slopes = [];
+  for (let i = 0; i < 19; i++) {
+    const img = new Image();
+    img.src = `assets/sprites/slopes/slope_${i}.png`;
+    img.onload = () => { sprites.slopes[i] = img; };
+  }
+
+  sprites.shore = [];
+  for (let i = 0; i < 8; i++) {
+    const img = new Image();
+    img.src = `assets/sprites/shore/shore_${i}.png`;
+    img.onload = () => { sprites.shore[i] = img; };
+  }
+
   // Generate deterministic heightmap matching openttd-rust integer generator
   const terrain = [];
   for (let y = 0; y < MAP_H; y++) {

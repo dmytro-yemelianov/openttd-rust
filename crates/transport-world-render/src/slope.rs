@@ -69,19 +69,41 @@ impl Slope {
     pub const fn num_corners_raised(self) -> u32 {
         ((self.0 & 0x0F) as u32).count_ones()
     }
+
+    /// Return the sprite offset (0..18) for this slope matching OpenTTD `SlopeToSpriteOffset`.
+    #[inline]
+    pub const fn sprite_offset(self) -> usize {
+        let idx = (self.0 & 0x1F) as usize;
+        if idx < SLOPE_TO_SPRITE_OFFSET.len() {
+            SLOPE_TO_SPRITE_OFFSET[idx] as usize
+        } else {
+            0
+        }
+    }
 }
 
+/// Upstream OpenTTD `_slope_to_sprite_offset` table (`src/landscape.cpp:90`).
+pub const SLOPE_TO_SPRITE_OFFSET: [u8; 31] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0,
+    0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 17, 0, 15, 18,
+];
+
+/// Vertical pixel offset for each of the 19 slope sprites from `tmpl_groundtiles`.
+pub const SLOPE_SPRITE_Y_OFFSET: [i32; 19] = [
+    0, 0, 0, 0, 0, 0, 0, 0, -8, -8, -8, -8, -8, -8, -8, -16, 0, -8, -8,
+];
+
 /// Compute the tile's slope and baseline elevation from 4 corner heights.
-/// Matches OpenTTD `GetTileSlope` in `src/landscape.cpp`.
+/// Matches OpenTTD `GetTileSlopeZ` / `GetTileSlopeGivenHeight` in `src/tile_map.cpp`.
 ///
 /// Corner positions:
 /// - North: (x, y)
-/// - East:  (x+1, y)
-/// - West:  (x, y+1)
+/// - West:  (x+1, y)
+/// - East:  (x, y+1)
 /// - South: (x+1, y+1)
-pub fn get_tile_slope(z_n: i16, z_e: i16, z_s: i16, z_w: i16) -> (Slope, i16) {
-    let min_z = z_n.min(z_e).min(z_s).min(z_w);
-    let max_z = z_n.max(z_e).max(z_s).max(z_w);
+pub fn get_tile_slope(z_n: i16, z_w: i16, z_e: i16, z_s: i16) -> (Slope, i16) {
+    let min_z = z_n.min(z_w).min(z_e).min(z_s);
+    let max_z = z_n.max(z_w).max(z_e).max(z_s);
 
     let mut bits = 0u8;
     if z_w > min_z {
@@ -122,24 +144,30 @@ mod tests {
     fn test_single_corner_raised() {
         let (slope_n, _) = get_tile_slope(6, 5, 5, 5);
         assert_eq!(slope_n, Slope::N);
+        assert_eq!(slope_n.sprite_offset(), 8);
 
-        let (slope_w, _) = get_tile_slope(5, 5, 5, 6);
+        let (slope_w, _) = get_tile_slope(5, 6, 5, 5);
         assert_eq!(slope_w, Slope::W);
+        assert_eq!(slope_w.sprite_offset(), 1);
 
-        let (slope_e, _) = get_tile_slope(5, 6, 5, 5);
+        let (slope_e, _) = get_tile_slope(5, 5, 6, 5);
         assert_eq!(slope_e, Slope::E);
+        assert_eq!(slope_e.sprite_offset(), 4);
 
-        let (slope_s, _) = get_tile_slope(5, 5, 6, 5);
+        let (slope_s, _) = get_tile_slope(5, 5, 5, 6);
         assert_eq!(slope_s, Slope::S);
+        assert_eq!(slope_s.sprite_offset(), 2);
     }
 
     #[test]
     fn test_diagonal_ramp_slopes() {
-        let (slope_nw, _) = get_tile_slope(6, 5, 5, 6);
+        let (slope_nw, _) = get_tile_slope(6, 6, 5, 5);
         assert_eq!(slope_nw, Slope::NW);
+        assert_eq!(slope_nw.sprite_offset(), 9);
 
-        let (slope_se, _) = get_tile_slope(5, 6, 6, 5);
+        let (slope_se, _) = get_tile_slope(5, 5, 6, 6);
         assert_eq!(slope_se, Slope::SE);
+        assert_eq!(slope_se.sprite_offset(), 6);
     }
 
     #[test]

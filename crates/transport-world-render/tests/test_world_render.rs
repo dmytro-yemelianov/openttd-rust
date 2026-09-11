@@ -27,17 +27,17 @@ fn test_19_slope_permutations() {
     assert_eq!(flat, Slope::FLAT);
     assert_eq!(z0, 10);
 
-    // 2. Cardinal single corner slopes
+    // 2. Cardinal single corner slopes (z_n, z_w, z_e, z_s)
     assert_eq!(get_tile_slope(11, 10, 10, 10).0, Slope::N);
-    assert_eq!(get_tile_slope(10, 11, 10, 10).0, Slope::E);
-    assert_eq!(get_tile_slope(10, 10, 11, 10).0, Slope::S);
-    assert_eq!(get_tile_slope(10, 10, 10, 11).0, Slope::W);
+    assert_eq!(get_tile_slope(10, 11, 10, 10).0, Slope::W);
+    assert_eq!(get_tile_slope(10, 10, 11, 10).0, Slope::E);
+    assert_eq!(get_tile_slope(10, 10, 10, 11).0, Slope::S);
 
     // 3. Diagonal compound slopes (ramps)
-    assert_eq!(get_tile_slope(11, 10, 10, 11).0, Slope::NW);
-    assert_eq!(get_tile_slope(11, 11, 10, 10).0, Slope::NE);
-    assert_eq!(get_tile_slope(10, 11, 11, 10).0, Slope::SE);
-    assert_eq!(get_tile_slope(10, 10, 11, 11).0, Slope::SW);
+    assert_eq!(get_tile_slope(11, 11, 10, 10).0, Slope::NW);
+    assert_eq!(get_tile_slope(11, 10, 11, 10).0, Slope::NE);
+    assert_eq!(get_tile_slope(10, 10, 11, 11).0, Slope::SE);
+    assert_eq!(get_tile_slope(10, 11, 10, 11).0, Slope::SW);
 
     // 4. Steep slope
     let (steep, min_z) = get_tile_slope(12, 10, 10, 10);
@@ -126,4 +126,75 @@ fn test_world_renderer_end_to_end_scene() {
 
     // Verify commands were generated
     assert!(backend.sprite_count() >= 16);
+}
+
+#[test]
+fn test_render_full_scene_image() {
+    use std::fs;
+    use std::path::Path;
+    use transport_render::backend::Color;
+    use transport_render::SoftwareFramebuffer;
+
+    let width = 640;
+    let height = 480;
+    let mut fb = SoftwareFramebuffer::new(width, height);
+    let curated_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sprites/curated");
+    if curated_path.exists() {
+        let _ = fb.atlas.load_curated_assets(&curated_path);
+    }
+
+    let mut map = Map::new(MapSize::new(10, 10));
+
+    // Create a multi-elevation world map with water, shoreline, and elevated hills
+    for y in 0..10 {
+        for x in 0..10 {
+            let is_water = x < 4 && y < 4;
+            let kind = if is_water {
+                TileKind::Water
+            } else if (x == 6 && y == 5) || (x == 7 && y == 6) {
+                TileKind::House
+            } else if (x + y * 2) % 3 == 0 && (x >= 4 || y >= 4) {
+                TileKind::Trees
+            } else {
+                TileKind::Grass
+            };
+
+            // Elevated terrain: water at 0, hills rising to 1 and 2
+            let height = if is_water {
+                0
+            } else if x >= 6 && y >= 5 {
+                2 // Hilltop where houses sit
+            } else if x >= 4 || y >= 4 {
+                1 // Sloped hillside
+            } else {
+                0
+            };
+
+            let tile = Tile {
+                base: TileBase {
+                    kind,
+                    owner: None,
+                    height,
+                    water_height: 0,
+                },
+                extension: TileExtension { data: 0 },
+            };
+            map.set(TileIndex::new(x, y), tile).unwrap();
+        }
+    }
+
+    fb.begin_frame(width, height, Color::rgb(15, 20, 28));
+
+    let renderer = WorldRenderer::new();
+    // Render the 3D map with pan centered at (320, 140)
+    renderer.render_map(&map, &mut fb, 320.0, 140.0);
+
+    fb.end_frame();
+
+    let bmp = fb.to_bmp();
+    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let _ = fs::create_dir_all(&out_dir);
+    let out_path = out_dir.join("world_rendered_scene.bmp");
+    fs::write(&out_path, &bmp).expect("Failed to write world_rendered_scene.bmp");
+    assert!(out_path.exists());
 }

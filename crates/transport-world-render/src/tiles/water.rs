@@ -1,6 +1,6 @@
 use crate::bbox::{ParentSprite, SpriteBounds};
 use crate::coords::remap_coords;
-use crate::slope::Slope;
+use crate::slope::{get_tile_slope, Slope};
 use transport_render::backend::SpriteId;
 use transport_types::enum_::TileKind;
 use transport_types::TileIndex;
@@ -9,8 +9,9 @@ use transport_world::map::Map;
 /// Contextual Water Tile Dispatcher.
 /// Matches OpenTTD `DrawTile_Water` & `DrawShoreTile` in `src/water_cmd.cpp`.
 ///
-/// Evaluates the 4 cardinal neighbors. When adjacent to higher land tiles,
-/// it detects the shoreline boundary and selects the matching sloped coast sprite.
+/// Evaluates corner elevations to determine slope. Flat water tiles emit
+/// the water diamond, while sloped coastal tiles emit the corresponding
+/// shore sprite matching OpenTTD `SPR_SHORE_BASE + tileh_to_shoresprite[tileh]`.
 pub fn draw_tile_water(tile: TileIndex, map: &Map, out: &mut Vec<ParentSprite>) {
     let x = tile.x as i32;
     let y = tile.y as i32;
@@ -19,66 +20,60 @@ pub fn draw_tile_water(tile: TileIndex, map: &Map, out: &mut Vec<ParentSprite>) 
         None => return,
     };
 
-    let z = tile_record.base.height as i32;
+    let z_n = tile_record.base.height;
+    // West corner is at (x + 1, y)
+    let z_w = map
+        .get(TileIndex::new((tile.x + 1).min(map.size().width - 1), tile.y))
+        .map(|t| t.base.height)
+        .unwrap_or(z_n);
+    // East corner is at (x, y + 1)
+    let z_e = map
+        .get(TileIndex::new(tile.x, (tile.y + 1).min(map.size().height - 1)))
+        .map(|t| t.base.height)
+        .unwrap_or(z_n);
+    // South corner is at (x + 1, y + 1)
+    let z_s = map
+        .get(TileIndex::new(
+            (tile.x + 1).min(map.size().width - 1),
+            (tile.y + 1).min(map.size().height - 1),
+        ))
+        .map(|t| t.base.height)
+        .unwrap_or(z_n);
 
-    // Check 4 cardinal neighbors for shoreline auto-stitching
-    let mut shore_bits = 0u8;
+    let (slope, min_z) = get_tile_slope(z_n, z_w, z_e, z_s);
 
-    // North neighbor: (x, y - 1)
-    if y > 0 {
-        if let Some(n_tile) = map.get(TileIndex::new(tile.x, tile.y - 1)) {
-            if n_tile.base.kind != TileKind::Water && n_tile.base.height >= tile_record.base.height {
-                shore_bits |= Slope::N.0;
-            }
-        }
-    }
+    let center_x = x * 16 + 8;
+    let center_y = y * 16 + 8;
+    let center_z = min_z as i32 * 8;
+    let screen_pt = remap_coords(center_x, center_y, center_z);
+    let bounds = SpriteBounds::from_extent(x * 16, y * 16, center_z, 16, 16, 4);
 
-    // East neighbor: (x + 1, y)
-    if (tile.x + 1) < map.size().width {
-        if let Some(e_tile) = map.get(TileIndex::new(tile.x + 1, tile.y)) {
-            if e_tile.base.kind != TileKind::Water && e_tile.base.height >= tile_record.base.height {
-                shore_bits |= Slope::E.0;
-            }
-        }
-    }
-
-    // South neighbor: (x, y + 1)
-    if (tile.y + 1) < map.size().height {
-        if let Some(s_tile) = map.get(TileIndex::new(tile.x, tile.y + 1)) {
-            if s_tile.base.kind != TileKind::Water && s_tile.base.height >= tile_record.base.height {
-                shore_bits |= Slope::S.0;
-            }
-        }
-    }
-
-    // West neighbor: (x - 1, y)
-    if x > 0 {
-        if let Some(w_tile) = map.get(TileIndex::new(tile.x - 1, tile.y)) {
-            if w_tile.base.kind != TileKind::Water && w_tile.base.height >= tile_record.base.height {
-                shore_bits |= Slope::W.0;
-            }
-        }
-    }
-
-    let screen_pt = remap_coords(x * 16, y * 16, z);
-    // Extent of a tile in 3D world space: 16x16 units, 4 height steps
-    let bounds = SpriteBounds::from_extent(x * 16, y * 16, z, 16, 16, 4);
-
-    if shore_bits != 0 {
-        // Coastline / Shore tile
-        out.push(ParentSprite::new(
-            bounds,
-            screen_pt.x,
-            screen_pt.y,
-            SpriteId::Terrain(TileKind::Clear), // Or Shore sprite
-        ));
-    } else {
-        // Plain Open Water Tile
+    if slope.is_flat() {
         out.push(ParentSprite::new(
             bounds,
             screen_pt.x,
             screen_pt.y,
             SpriteId::Terrain(TileKind::Water),
+        ));
+    } else {
+        // Map slope to shore sprite matching OpenTTD `SPR_SHORE_BASE + tileh_to_shoresprite`
+        let sprite_id = match slope {
+            Slope::E => SpriteId::SlopeShore(0),
+            Slope::W => SpriteId::SlopeShore(1),
+            Slope::S => SpriteId::SlopeShore(2),
+            Slope::N => SpriteId::SlopeShore(3),
+            Slope::SE => SpriteId::SlopeShore(4),
+            Slope::NE => SpriteId::SlopeShore(5),
+            Slope::SW => SpriteId::SlopeShore(6),
+            Slope::NW => SpriteId::SlopeShore(7),
+            _ => SpriteId::SlopeGrass(slope.sprite_offset() as u8),
+        };
+
+        out.push(ParentSprite::new(
+            bounds,
+            screen_pt.x,
+            screen_pt.y,
+            sprite_id,
         ));
     }
 }
