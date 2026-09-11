@@ -1,12 +1,12 @@
 {
   "project": "openttd-rust",
-  "active_phase": "phase_5",
-  "active_task": "task_05_api_hardening",
+  "active_phase": null,
+  "active_task": null,
   "updated_at": "2026-09-11",
   "baseline": {
     "crates_count": 13,
     "cargo_check": "clean (0 errors, 0 warnings)",
-    "cargo_test": "115 passed, 0 failures, 100% pass rate",
+    "cargo_test": "120 passed, 0 failures, 100% pass rate",
     "graph_indexed": true,
     "graph_persisted": ".codebase-memory/graph.db.zst"
   },
@@ -169,7 +169,8 @@
     },
     "task_05_api_hardening": {
       "name": "Wait-free command ingress bus and projection event stream",
-      "status": "in_progress",
+      "card": "memory/tasks/05_api_hardening.md",
+      "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
         "task_05_snapshots"

@@ -245,12 +245,36 @@ fn test_api_driver_microkernel_integration() {
     // In the next tick, MovementDriver moves the ship from (3,5) to (4,5) towards station (5,5)
     kernel.tick().unwrap();
 
-    // Check consumer read: must observe both VehicleMoved events in exact chronological order!
+    // Check consumer read: must observe lifecycle and VehicleMoved events in exact chronological order!
     let (events, dropped) = consumer.drain_available();
     assert_eq!(dropped, 0);
-    assert_eq!(events.len(), 2, "Expected 2 vehicle movement events across 2 ticks");
+    assert_eq!(events.len(), 5, "Expected 5 events across setup and movement ticks");
 
     match &*events[0] {
+        Event::CompanyCreated { company_id, name, .. } => {
+            assert_eq!(*company_id, CompanyID(1));
+            assert_eq!(name, "Authorized Corp");
+        }
+        _ => panic!("Expected CompanyCreated in event 0"),
+    }
+
+    match &*events[1] {
+        Event::StationBuilt { station_id, company_id, .. } => {
+            assert_eq!(*station_id, StationID(1));
+            assert_eq!(*company_id, CompanyID(1));
+        }
+        _ => panic!("Expected StationBuilt in event 1"),
+    }
+
+    match &*events[2] {
+        Event::VehiclePurchased { vehicle_id, company_id, .. } => {
+            assert_eq!(*vehicle_id, VehicleID(1));
+            assert_eq!(*company_id, CompanyID(1));
+        }
+        _ => panic!("Expected VehiclePurchased in event 2"),
+    }
+
+    match &*events[3] {
         Event::VehicleMoved {
             vehicle_id,
             old_tile,
@@ -261,10 +285,10 @@ fn test_api_driver_microkernel_integration() {
             assert_eq!(*old_tile, TileIndex::new(3, 5));
             assert_eq!(*new_tile, TileIndex::new(4, 5));
         }
-        _ => panic!("Expected VehicleMoved in event 0"),
+        _ => panic!("Expected VehicleMoved in event 3"),
     }
 
-    match &*events[1] {
+    match &*events[4] {
         Event::VehicleMoved {
             vehicle_id,
             old_tile,
@@ -275,7 +299,7 @@ fn test_api_driver_microkernel_integration() {
             assert_eq!(*old_tile, TileIndex::new(4, 5));
             assert_eq!(*new_tile, TileIndex::new(5, 5));
         }
-        _ => panic!("Expected VehicleMoved in event 1"),
+        _ => panic!("Expected VehicleMoved in event 4"),
     }
 }
 

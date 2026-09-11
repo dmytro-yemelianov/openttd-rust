@@ -3,15 +3,45 @@ pub mod ingress;
 pub mod ring;
 
 pub use driver::ApiSubsystemDriver;
-pub use ingress::{ClientCommand, CommandQueue, MAX_INGRESS_PER_TICK};
+pub use ingress::{
+    ClientCommand, CommandQueue, IngressError, OverflowPolicy, DEFAULT_MAX_QUEUE_CAPACITY,
+    MAX_INGRESS_PER_TICK,
+};
 pub use ring::{EventRingBuffer, ReadResult, RingConsumer};
 
 use serde::{Deserialize, Serialize};
-use transport_types::{CargoType, PersonID, StationID, Ticks, TileIndex, VehicleID};
+use transport_types::{
+    CargoAmount, CargoType, CompanyID, EngineID, Money, PersonID, StationID, Ticks, TileIndex,
+    VehicleID,
+};
 
-/// Events that can be emitted by the simulation
+/// Events that can be emitted by the simulation and subscribed to by projection pipelines.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
+    /// A new company was founded
+    CompanyCreated {
+        company_id: CompanyID,
+        name: String,
+        money: Money,
+        color: u32,
+        tick: Ticks,
+    },
+    /// A new station was constructed
+    StationBuilt {
+        station_id: StationID,
+        company_id: CompanyID,
+        name: String,
+        tiles: Vec<TileIndex>,
+        tick: Ticks,
+    },
+    /// A vehicle was purchased
+    VehiclePurchased {
+        vehicle_id: VehicleID,
+        company_id: CompanyID,
+        engine_id: EngineID,
+        position: TileIndex,
+        tick: Ticks,
+    },
     /// A vehicle has moved to a new tile
     VehicleMoved {
         vehicle_id: VehicleID,
@@ -24,7 +54,7 @@ pub enum Event {
         vehicle_id: VehicleID,
         station_id: StationID,
         cargo_type: CargoType,
-        amount: transport_types::unit::CargoAmount,
+        amount: CargoAmount,
         tick: Ticks,
     },
     /// Cargo has been unloaded at a station
@@ -32,7 +62,7 @@ pub enum Event {
         vehicle_id: VehicleID,
         station_id: StationID,
         cargo_type: CargoType,
-        amount: transport_types::unit::CargoAmount,
+        amount: CargoAmount,
         tick: Ticks,
     },
     /// A person has created a boarding request
@@ -62,5 +92,5 @@ pub enum Event {
         person_id: PersonID,
         vehicle_id: VehicleID,
         tick: Ticks,
-    }, // TODO: more events (journey started, assignment completed, etc.)
+    },
 }

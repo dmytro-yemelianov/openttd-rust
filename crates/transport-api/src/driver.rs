@@ -65,6 +65,13 @@ impl ApiSubsystemDriver {
                 let id = CompanyID((ctx.world.companies.len() + 1) as u32);
                 let company = Company::new(id, name.clone(), *money, *color);
                 ctx.world.companies.insert(id, company);
+                self.event_ring.push(Event::CompanyCreated {
+                    company_id: id,
+                    name: name.clone(),
+                    money: *money,
+                    color: *color,
+                    tick: ctx.tick,
+                });
             }
             Command::BuildStation {
                 company_id,
@@ -85,6 +92,13 @@ impl ApiSubsystemDriver {
                     }
                 }
                 ctx.world.stations.insert(station_id, st);
+                self.event_ring.push(Event::StationBuilt {
+                    station_id,
+                    company_id: *company_id,
+                    name: name.clone(),
+                    tiles: tiles.clone(),
+                    tick: ctx.tick,
+                });
             }
             Command::PurchaseVehicle {
                 company_id,
@@ -106,6 +120,13 @@ impl ApiSubsystemDriver {
                     *order_list_id,
                 );
                 ctx.world.vehicles.insert(vehicle_id, veh);
+                self.event_ring.push(Event::VehiclePurchased {
+                    vehicle_id,
+                    company_id: *company_id,
+                    engine_id: *engine_id,
+                    position: *position,
+                    tick: ctx.tick,
+                });
             }
             Command::CreateOrderList {} => {
                 let id = transport_types::OrderListID((ctx.world.order_lists.len() + 1) as u32);

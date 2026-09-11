@@ -61,7 +61,7 @@ impl<T> EventRingBuffer<T> {
 
         let mut slot = self.slots[slot_idx]
             .write()
-            .expect("Ring buffer slot lock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
         *slot = Some(Arc::new(item));
 
         seq
@@ -74,7 +74,7 @@ impl<T> EventRingBuffer<T> {
 
         let mut slot = self.slots[slot_idx]
             .write()
-            .expect("Ring buffer slot lock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
         *slot = Some(item);
 
         seq
@@ -125,30 +125,32 @@ impl<T> RingConsumer<T> {
             self.tail = head - cap;
 
             let slot_idx = (self.tail as usize) % self.buffer.capacity;
-            let item = {
+            let item_opt = {
                 let slot = self.buffer.slots[slot_idx]
                     .read()
-                    .expect("Ring buffer slot lock poisoned");
-                slot.as_ref()
-                    .expect("Retained slot must contain an item")
-                    .clone()
+                    .unwrap_or_else(|e| e.into_inner());
+                slot.as_ref().map(Arc::clone)
             };
-            self.tail += 1;
 
-            ReadResult::Lagged { dropped, item }
+            self.tail += 1;
+            match item_opt {
+                Some(item) => ReadResult::Lagged { dropped, item },
+                None => ReadResult::Empty,
+            }
         } else {
             let slot_idx = (self.tail as usize) % self.buffer.capacity;
-            let item = {
+            let item_opt = {
                 let slot = self.buffer.slots[slot_idx]
                     .read()
-                    .expect("Ring buffer slot lock poisoned");
-                slot.as_ref()
-                    .expect("Slot must contain item within valid window")
-                    .clone()
+                    .unwrap_or_else(|e| e.into_inner());
+                slot.as_ref().map(Arc::clone)
             };
-            self.tail += 1;
 
-            ReadResult::Ok(item)
+            self.tail += 1;
+            match item_opt {
+                Some(item) => ReadResult::Ok(item),
+                None => ReadResult::Empty,
+            }
         }
     }
 
