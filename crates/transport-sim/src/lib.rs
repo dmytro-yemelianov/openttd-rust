@@ -336,8 +336,12 @@ pub struct Simulator {
 
 impl Simulator {
     pub fn new(map_size: MapSize) -> Self {
+        Self::with_world(World::new(map_size))
+    }
+
+    pub fn with_world(world: World) -> Self {
         Self {
-            world: World::new(map_size),
+            world,
             command_queue: VecDeque::new(),
             next_submission_id: 0,
             outcomes: HashMap::new(),

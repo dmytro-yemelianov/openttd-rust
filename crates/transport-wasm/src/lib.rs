@@ -3,16 +3,18 @@ use transport_render::{
     Camera, Color, FrameInterpolator, ProjectionMode, SceneBuilder, SoftwareFramebuffer,
 };
 use transport_scenario::{MapGenConfig, MapGenerator, ScenarioController, ScenarioDefinition};
-use transport_sim::World;
-use transport_types::{Ticks, TileIndex};
+use transport_sim::{Command, CommandResult, Simulator, World};
+use transport_types::TileIndex;
 use transport_world::MapSize;
+use wasm_bindgen::prelude::*;
 
 /// High-level session bridge designed for WebAssembly or embedded canvas hosts.
 pub struct WasmGameSession {
-    pub world: World,
+    pub sim: Simulator,
     pub camera: Camera,
     pub interpolator: FrameInterpolator,
     pub framebuffer: SoftwareFramebuffer,
+    pub rgba_bytes: Vec<u8>,
     pub scenario: ScenarioController,
     pub telemetry: TelemetryEngine,
     pub ledger: CompanyLedger,
@@ -36,38 +38,95 @@ impl WasmGameSession {
 
         let interpolator = FrameInterpolator::new();
         let framebuffer = SoftwareFramebuffer::new(width, height);
+        let rgba_bytes = vec![255; (width * height * 4) as usize];
         let company_id = world.current_company_id;
         let ledger = CompanyLedger::new(company_id, 0);
         let telemetry = TelemetryEngine::new();
         let scenario = ScenarioController::new(ScenarioDefinition::default());
+        let sim = Simulator::with_world(world);
 
         Self {
-            world,
+            sim,
             camera,
             interpolator,
             framebuffer,
+            rgba_bytes,
             scenario,
             telemetry,
             ledger,
         }
     }
 
+    /// Access reference to underlying world state.
+    pub fn world(&self) -> &World {
+        &self.sim.world
+    }
+
+    /// Access mutable reference to underlying world state.
+    pub fn world_mut(&mut self) -> &mut World {
+        &mut self.sim.world
+    }
+
     /// Advance simulation by one discrete tick.
     pub fn tick(&mut self) {
-        let next_tick = self.world.tick.0 + 1;
-        self.world.tick = Ticks(next_tick);
+        self.sim.tick();
+        let next_tick = self.sim.world.tick.0;
         self.ledger.tick_advance(next_tick);
         self.telemetry
-            .sample_from_world(&self.world, self.world.current_company_id, 100, 50);
-        self.scenario.update(&self.world);
+            .sample_from_world(&self.sim.world, self.sim.world.current_company_id, 100, 50);
+        self.scenario.update(&self.sim.world);
+    }
+
+    /// Get current simulation tick.
+    pub fn tick_count(&self) -> u32 {
+        self.sim.world.tick.0
+    }
+
+    /// Synchronize internal RGBA byte buffer from framebuffer pixels (converting to RGBA order).
+    pub fn sync_rgba(&mut self) {
+        let len = self.framebuffer.pixels.len() * 4;
+        if self.rgba_bytes.len() != len {
+            self.rgba_bytes.resize(len, 255);
+        }
+
+        for (i, &p) in self.framebuffer.pixels.iter().enumerate() {
+            let b = (p & 0xFF) as u8;
+            let g = ((p >> 8) & 0xFF) as u8;
+            let r = ((p >> 16) & 0xFF) as u8;
+            let a = ((p >> 24) & 0xFF) as u8;
+            let o = i * 4;
+            self.rgba_bytes[o] = r;
+            self.rgba_bytes[o + 1] = g;
+            self.rgba_bytes[o + 2] = b;
+            self.rgba_bytes[o + 3] = a;
+        }
     }
 
     /// Render a frame with sub-tick interpolation factor alpha into the internal framebuffer.
     pub fn render(&mut self, alpha: f32) -> &[u32] {
         let mut scene = SceneBuilder::new();
-        scene.build(&self.world, &self.interpolator, &self.camera, alpha);
+        scene.build(&self.sim.world, &self.interpolator, &self.camera, alpha);
         scene.render(&mut self.framebuffer, &self.camera, Color::rgba(20, 30, 45, 255));
         &self.framebuffer.pixels
+    }
+
+    /// Render and return raw pointer to RGBA byte buffer.
+    pub fn render_rgba(&mut self, alpha: f32) -> *const u8 {
+        self.render(alpha);
+        self.sync_rgba();
+        self.rgba_bytes.as_ptr()
+    }
+
+    /// Resize framebuffer and camera viewport.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if self.framebuffer.width != width || self.framebuffer.height != height {
+            self.framebuffer.width = width;
+            self.framebuffer.height = height;
+            self.framebuffer.pixels.resize((width * height) as usize, 0xFF000000);
+            self.camera.viewport_width = width as f32;
+            self.camera.viewport_height = height as f32;
+            self.sync_rgba();
+        }
     }
 
     /// Pan camera by screen pixel offsets.
@@ -99,5 +158,102 @@ impl WasmGameSession {
     /// Export telemetry and financial metrics as JSON.
     pub fn telemetry_json(&self) -> String {
         transport_dashboard::export_json(&self.telemetry, &self.ledger).unwrap_or_default()
+    }
+
+    /// Submit a command serialized as JSON.
+    pub fn submit_command_json(&mut self, cmd_json: &str) -> bool {
+        if let Ok(cmd) = serde_json::from_str::<Command>(cmd_json) {
+            match self.sim.process_command(cmd) {
+                CommandResult::Success(_) => true,
+                CommandResult::Failure(_) => false,
+            }
+        } else {
+            false
+        }
+    }
+}
+
+/// WebAssembly-exported game engine binding for canvas hosts and browser applications.
+#[wasm_bindgen]
+pub struct WasmEngine {
+    session: WasmGameSession,
+}
+
+#[wasm_bindgen]
+impl WasmEngine {
+    /// Construct a new simulation engine instance.
+    #[wasm_bindgen(constructor)]
+    pub fn new(width: u32, height: u32, seed: u64) -> Self {
+        Self {
+            session: WasmGameSession::new(width, height, seed),
+        }
+    }
+
+    /// Step simulation tick.
+    pub fn tick(&mut self) {
+        self.session.tick();
+    }
+
+    /// Current tick count.
+    pub fn get_tick(&self) -> u32 {
+        self.session.tick_count()
+    }
+
+    /// Render frame with sub-tick interpolation alpha and return pointer to RGBA byte array.
+    pub fn render(&mut self, alpha: f32) -> *const u8 {
+        self.session.render_rgba(alpha)
+    }
+
+    /// Pointer to zero-copy linear memory RGBA byte buffer.
+    pub fn pixel_buffer_ptr(&mut self) -> *const u8 {
+        self.session.sync_rgba();
+        self.session.rgba_bytes.as_ptr()
+    }
+
+    /// Total byte length of RGBA buffer (width * height * 4).
+    pub fn pixel_buffer_len(&self) -> usize {
+        self.session.rgba_bytes.len()
+    }
+
+    /// Framebuffer width in pixels.
+    pub fn width(&self) -> u32 {
+        self.session.framebuffer.width
+    }
+
+    /// Framebuffer height in pixels.
+    pub fn height(&self) -> u32 {
+        self.session.framebuffer.height
+    }
+
+    /// Resize canvas viewport and underlying software framebuffer.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.session.resize(width, height);
+    }
+
+    /// Pan camera by pixel delta.
+    pub fn pan(&mut self, dx: f32, dy: f32) {
+        self.session.pan(dx, dy);
+    }
+
+    /// Zoom camera with relative factor.
+    pub fn zoom(&mut self, factor: f32) {
+        self.session.zoom(factor);
+    }
+
+    /// Unproject screen coordinate to encoded packed tile `(y << 16) | x`.
+    pub fn screen_to_tile(&self, sx: f32, sy: f32) -> Option<u32> {
+        self.session
+            .screen_to_tile(sx, sy)
+            .map(|t| ((t.y as u32) << 16) | (t.x as u32))
+    }
+
+    /// Export telemetry and ledger metrics as JSON string.
+    pub fn telemetry_json(&self) -> String {
+        self.session.telemetry_json()
+    }
+
+    /// Submit a command JSON payload for authoritative simulation execution.
+    pub fn submit_command_json(&mut self, cmd_json: &str) -> bool {
+        self.session.submit_command_json(cmd_json)
     }
 }

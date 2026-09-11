@@ -1,0 +1,114 @@
+/* tslint:disable */
+/* eslint-disable */
+
+/**
+ * WebAssembly-exported game engine binding for canvas hosts and browser applications.
+ */
+export class WasmEngine {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Current tick count.
+     */
+    get_tick(): number;
+    /**
+     * Framebuffer height in pixels.
+     */
+    height(): number;
+    /**
+     * Construct a new simulation engine instance.
+     */
+    constructor(width: number, height: number, seed: bigint);
+    /**
+     * Pan camera by pixel delta.
+     */
+    pan(dx: number, dy: number): void;
+    /**
+     * Total byte length of RGBA buffer (width * height * 4).
+     */
+    pixel_buffer_len(): number;
+    /**
+     * Pointer to zero-copy linear memory RGBA byte buffer.
+     */
+    pixel_buffer_ptr(): number;
+    /**
+     * Render frame with sub-tick interpolation alpha and return pointer to RGBA byte array.
+     */
+    render(alpha: number): number;
+    /**
+     * Resize canvas viewport and underlying software framebuffer.
+     */
+    resize(width: number, height: number): void;
+    /**
+     * Unproject screen coordinate to encoded packed tile `(y << 16) | x`.
+     */
+    screen_to_tile(sx: number, sy: number): number | undefined;
+    /**
+     * Submit a command JSON payload for authoritative simulation execution.
+     */
+    submit_command_json(cmd_json: string): boolean;
+    /**
+     * Export telemetry and ledger metrics as JSON string.
+     */
+    telemetry_json(): string;
+    /**
+     * Step simulation tick.
+     */
+    tick(): void;
+    /**
+     * Framebuffer width in pixels.
+     */
+    width(): number;
+    /**
+     * Zoom camera with relative factor.
+     */
+    zoom(factor: number): void;
+}
+
+export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
+
+export interface InitOutput {
+    readonly memory: WebAssembly.Memory;
+    readonly __wbg_wasmengine_free: (a: number, b: number) => void;
+    readonly wasmengine_new: (a: number, b: number, c: bigint) => number;
+    readonly wasmengine_tick: (a: number) => void;
+    readonly wasmengine_get_tick: (a: number) => number;
+    readonly wasmengine_render: (a: number, b: number) => number;
+    readonly wasmengine_pixel_buffer_ptr: (a: number) => number;
+    readonly wasmengine_pixel_buffer_len: (a: number) => number;
+    readonly wasmengine_width: (a: number) => number;
+    readonly wasmengine_height: (a: number) => number;
+    readonly wasmengine_resize: (a: number, b: number, c: number) => void;
+    readonly wasmengine_pan: (a: number, b: number, c: number) => void;
+    readonly wasmengine_zoom: (a: number, b: number) => void;
+    readonly wasmengine_screen_to_tile: (a: number, b: number, c: number) => number;
+    readonly wasmengine_telemetry_json: (a: number) => [number, number];
+    readonly wasmengine_submit_command_json: (a: number, b: number, c: number) => number;
+    readonly __wbindgen_externrefs: WebAssembly.Table;
+    readonly __wbindgen_malloc: (a: number, b: number) => number;
+    readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_start: () => void;
+}
+
+export type SyncInitInput = BufferSource | WebAssembly.Module;
+
+/**
+ * Instantiates the given `module`, which can either be bytes or
+ * a precompiled `WebAssembly.Module`.
+ *
+ * @param {{ module: SyncInitInput }} module - Passing `SyncInitInput` directly is deprecated.
+ *
+ * @returns {InitOutput}
+ */
+export function initSync(module: { module: SyncInitInput } | SyncInitInput): InitOutput;
+
+/**
+ * If `module_or_path` is {RequestInfo} or {URL}, makes a request and
+ * for everything else, calls `WebAssembly.instantiate` directly.
+ *
+ * @param {{ module_or_path: InitInput | Promise<InitInput> }} module_or_path - Passing `InitInput` directly is deprecated.
+ *
+ * @returns {Promise<InitOutput>}
+ */
+export default function __wbg_init (module_or_path?: { module_or_path: InitInput | Promise<InitInput> } | InitInput | Promise<InitInput>): Promise<InitOutput>;

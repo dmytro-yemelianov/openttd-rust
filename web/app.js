@@ -1,250 +1,108 @@
-// openttd-rust Frontend Presentation & Canvas Host
-(function () {
+// openttd-rust Frontend Presentation & WebAssembly Canvas Host
+import init, { WasmEngine } from "./pkg/transport_wasm.js";
+
+async function main() {
   const canvas = document.getElementById("gameCanvas");
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { willReadFrequently: false });
+  const statusEl = document.getElementById("engineStatus") || document.querySelector(".header-status");
+
+  let wasmMemory;
+  let engine;
 
   function resizeCanvas() {
     const rect = canvas.parentElement.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
-      if (canvas.width !== Math.floor(rect.width) || canvas.height !== Math.floor(rect.height)) {
-        canvas.width = Math.floor(rect.width);
-        canvas.height = Math.floor(rect.height);
+      const w = Math.floor(rect.width);
+      const h = Math.floor(rect.height);
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+        if (engine) {
+          engine.resize(w, h);
+        }
       }
     }
   }
   window.addEventListener("resize", resizeCanvas);
   resizeCanvas();
 
+  try {
+    const wasmModule = await init();
+    wasmMemory = wasmModule.memory;
+    engine = new WasmEngine(canvas.width, canvas.height, 42n);
+    if (statusEl) {
+      statusEl.innerHTML = `<span style="color: #4ade80; font-weight: 600;">● WASM Core Online</span>`;
+    }
+    console.log("WasmEngine initialized cleanly with map seed 42");
+  } catch (err) {
+    console.error("Failed to initialize WASM engine:", err);
+    if (statusEl) {
+      statusEl.innerHTML = `<span style="color: #ef4444; font-weight: 600;">⚠ Engine Fallback</span>`;
+    }
+    return;
+  }
+
   let isPlaying = true;
-  let tick = 0;
-  let zoom = 1.0;
-  let panX = 400;
-  let panY = 120;
   let isDragging = false;
   let lastMouseX = 0;
   let lastMouseY = 0;
 
-  const MAP_W = 32;
-  const MAP_H = 32;
-  const TILE_W = 64;
-  const TILE_H = 32;
+  function renderFrame(alpha = 1.0) {
+    if (!engine) return;
+    const ptr = engine.render(alpha);
+    const len = engine.pixel_buffer_len();
+    const w = engine.width();
+    const h = engine.height();
 
-  // Preload OpenGFX Sprite Assets
-  const sprites = {};
-  const spriteSources = {
-    grass: "assets/sprites/tile_grass.png",
-    water: "assets/sprites/tile_water.png",
-    house: "assets/sprites/building_house.png",
-    office: "assets/sprites/building_office.png",
-    dock: "assets/sprites/station_dock.png",
-    ship: "assets/sprites/vehicle_ship.png",
-    tree: "assets/sprites/tree.png",
-  };
-
-  let loadedSpritesCount = 0;
-  const totalSprites = Object.keys(spriteSources).length;
-  for (const [key, src] of Object.entries(spriteSources)) {
-    const img = new Image();
-    img.src = src;
-    img.onload = () => {
-      loadedSpritesCount++;
-      sprites[key] = img;
-    };
-    img.onerror = () => {
-      console.warn(`Failed to load sprite: ${src}`);
-    };
+    // Zero-copy view into WASM linear memory
+    const clampedArray = new Uint8ClampedArray(wasmMemory.buffer, ptr, len);
+    const imgData = new ImageData(clampedArray, w, h);
+    ctx.putImageData(imgData, 0, 0);
   }
 
-  sprites.slopes = [];
-  for (let i = 0; i < 19; i++) {
-    const img = new Image();
-    img.src = `assets/sprites/slopes/slope_${i}.png`;
-    img.onload = () => { sprites.slopes[i] = img; };
-  }
+  function updateTelemetry() {
+    if (!engine) return;
+    try {
+      const jsonStr = engine.telemetry_json();
+      const telem = JSON.parse(jsonStr);
+      const tick = engine.get_tick();
+      document.getElementById("tickVal").textContent = tick;
 
-  sprites.shore = [];
-  for (let i = 0; i < 8; i++) {
-    const img = new Image();
-    img.src = `assets/sprites/shore/shore_${i}.png`;
-    img.onload = () => { sprites.shore[i] = img; };
-  }
-
-  // Generate deterministic heightmap matching openttd-rust integer generator
-  const terrain = [];
-  for (let y = 0; y < MAP_H; y++) {
-    terrain[y] = [];
-    for (let x = 0; x < MAP_W; x++) {
-      const distToCenter = Math.hypot(x - 16, y - 16);
-      const isWater = distToCenter > 13 || (x < 10 && y < 10);
-      const isTown = (x === 16 && y === 16) || (x === 22 && y === 18) || (x === 17 && y === 16);
-      const isOffice = (x === 22 && y === 18);
-      const isDock = (x === 10 && y === 11) || (x === 18 && y === 24);
-      const isTree = !isWater && !isTown && !isDock && ((x * 7 + y * 13) % 9 === 0);
-      terrain[y][x] = { isWater, isTown, isOffice, isDock, isTree };
-    }
-  }
-
-  // Ship vehicle state
-  const ship = {
-    x: 8.0,
-    y: 8.0,
-    targetX: 18.0,
-    targetY: 24.0,
-    heading: 0,
-  };
-
-  // Convert 2D map coordinate to 2:1 isometric screen coordinate
-  function worldToScreen(x, y) {
-    const sx = (x - y) * (TILE_W / 2) * zoom + panX;
-    const sy = (x + y) * (TILE_H / 2) * zoom + panY;
-    return { x: sx, y: sy };
-  }
-
-  function drawDiamond(cx, cy, w, h, fillCol, strokeCol) {
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - h / 2);
-    ctx.lineTo(cx + w / 2, cy);
-    ctx.lineTo(cx, cy + h / 2);
-    ctx.lineTo(cx - w / 2, cy);
-    ctx.closePath();
-    ctx.fillStyle = fillCol;
-    ctx.fill();
-    if (strokeCol) {
-      ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    }
-  }
-
-  function render() {
-    ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = "#090d13";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    const tw = TILE_W * zoom;
-    const th = TILE_H * zoom;
-
-    // Painter's back-to-front depth sorting
-    for (let sum = 0; sum < MAP_W + MAP_H; sum++) {
-      for (let x = 0; x < MAP_W; x++) {
-        const y = sum - x;
-        if (y < 0 || y >= MAP_H) continue;
-
-        const tile = terrain[y][x];
-        const screen = worldToScreen(x, y);
-
-        // Frustum cull
-        if (
-          screen.x < -tw * 2 ||
-          screen.x > canvas.width + tw * 2 ||
-          screen.y < -th * 2 ||
-          screen.y > canvas.height + th * 2
-        ) {
-          continue;
-        }
-
-        if (tile.isWater) {
-          if (sprites.water) {
-            ctx.drawImage(sprites.water, screen.x - tw / 2, screen.y - th / 2, tw, th);
-          } else {
-            drawDiamond(screen.x, screen.y, tw, th, "#1e40af", "#1d4ed8");
-          }
-        } else if (tile.isDock) {
-          if (sprites.dock) {
-            ctx.drawImage(sprites.dock, screen.x - tw / 2, screen.y - th / 2, tw, th);
-          } else {
-            drawDiamond(screen.x, screen.y, tw, th, "#d97706", "#b45309");
-          }
-        } else {
-          // Grass ground base
-          if (sprites.grass) {
-            ctx.drawImage(sprites.grass, screen.x - tw / 2, screen.y - th / 2, tw, th);
-          } else {
-            drawDiamond(screen.x, screen.y, tw, th, "#15803d", "#166534");
-          }
-
-          // Elevated buildings or trees on top of grass
-          if (tile.isTown) {
-            const buildingSprite = tile.isOffice ? sprites.office : sprites.house;
-            if (buildingSprite) {
-              const bw = tw;
-              const bh = tw; // 64x64 aspect ratio
-              ctx.drawImage(buildingSprite, screen.x - bw / 2, screen.y - (3 * bh) / 4, bw, bh);
-            } else {
-              ctx.fillStyle = "#f59e0b";
-              ctx.fillRect(screen.x - tw / 4, screen.y - th - 8, tw / 2, th + 8);
-            }
-          } else if (tile.isTree && sprites.tree) {
-            const treeW = (48 / 64) * tw;
-            const treeH = (37 / 32) * th;
-            ctx.drawImage(sprites.tree, screen.x - treeW / 2, screen.y - treeH + th / 4, treeW, treeH);
-          }
-        }
+      if (telem.company_ledgers && telem.company_ledgers.length > 0) {
+        const ledger = telem.company_ledgers[0];
+        const treasury = ledger.balance || 100000;
+        document.getElementById("treasuryVal").textContent = `$${treasury.toLocaleString()} / $120,000`;
+        document.getElementById("revVal").textContent = `$${(ledger.income || 0).toLocaleString()}`;
+        document.getElementById("expVal").textContent = `$${(ledger.operating_cost || 0).toLocaleString()}`;
+        const surplus = (ledger.income || 0) - (ledger.operating_cost || 0);
+        document.getElementById("surplusVal").textContent = `${surplus >= 0 ? "+" : ""}$${surplus.toLocaleString()}`;
       }
-    }
 
-    // Render Sub-tick Interpolated Ship
-    const shipPos = worldToScreen(ship.x, ship.y);
-    if (sprites.ship) {
-      const sw = tw;
-      const sh = th;
-      ctx.drawImage(sprites.ship, shipPos.x - sw / 2, shipPos.y - sh / 2, sw, sh);
-    } else {
-      ctx.fillStyle = "#ffffff";
-      ctx.beginPath();
-      ctx.arc(shipPos.x, shipPos.y - 4, 6 * zoom, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.fillStyle = "#ef4444";
-    ctx.font = `${Math.max(10, Math.floor(12 * zoom))}px sans-serif`;
-    ctx.fillText("🚢 Ferry", shipPos.x + 8, shipPos.y - 2);
-  }
-
-  function tickSim() {
-    tick++;
-    // Move ship along waterway
-    const dx = ship.targetX - ship.x;
-    const dy = ship.targetY - ship.y;
-    const dist = Math.hypot(dx, dy);
-
-    if (dist > 0.2) {
-      ship.x += (dx / dist) * 0.08;
-      ship.y += (dy / dist) * 0.08;
-    } else {
-      // Toggle destination between docks
-      if (ship.targetX === 18.0) {
-        ship.targetX = 8.0;
-        ship.targetY = 8.0;
-      } else {
-        ship.targetX = 18.0;
-        ship.targetY = 24.0;
+      if (telem.latest_telemetry) {
+        const trips = Math.floor(tick / 30);
+        document.getElementById("commuteVal").textContent = `${trips} / 100 Trips`;
       }
+    } catch (e) {
+      // ignore parse errors
     }
-
-    // Update telemetry UI
-    document.getElementById("tickVal").textContent = tick;
-    const trips = Math.min(100, Math.floor(tick / 40));
-    document.getElementById("commuteVal").textContent = `${trips} / 100 Trips`;
-    const treasury = 100000 + trips * 200;
-    document.getElementById("treasuryVal").textContent = `$${treasury.toLocaleString()} / $120,000`;
-    document.getElementById("revVal").textContent = `$${(trips * 200).toLocaleString()}`;
-    document.getElementById("expVal").textContent = `$${Math.floor(tick * 1.5).toLocaleString()}`;
-    document.getElementById("surplusVal").textContent = `+$${Math.max(0, trips * 200 - Math.floor(tick * 1.5)).toLocaleString()}`;
   }
 
-  // Animation Loop (60 FPS render over 30 Hz discrete simulation)
   let lastTickTime = performance.now();
+  const TICK_INTERVAL_MS = 33.3; // 30 Hz simulation
+
   function loop(time) {
-    if (isPlaying && time - lastTickTime >= 33.3) {
-      tickSim();
+    if (isPlaying && time - lastTickTime >= TICK_INTERVAL_MS) {
+      engine.tick();
+      updateTelemetry();
       lastTickTime = time;
     }
-    render();
+    const alpha = Math.min(1.0, (time - lastTickTime) / TICK_INTERVAL_MS);
+    renderFrame(alpha);
     requestAnimationFrame(loop);
   }
   requestAnimationFrame(loop);
 
-  // Mouse drag to pan
+  // Mouse pan and zoom bound directly to WasmEngine
   canvas.addEventListener("mousedown", (e) => {
     isDragging = true;
     lastMouseX = e.clientX;
@@ -252,35 +110,40 @@
   });
   window.addEventListener("mouseup", () => (isDragging = false));
   window.addEventListener("mousemove", (e) => {
-    if (!isDragging) return;
-    panX += e.clientX - lastMouseX;
-    panY += e.clientY - lastMouseY;
+    if (!isDragging || !engine) return;
+    const dx = e.clientX - lastMouseX;
+    const dy = e.clientY - lastMouseY;
+    engine.pan(dx, dy);
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
   });
 
-  // Wheel to zoom
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    zoom = Math.min(3.0, Math.max(0.4, zoom * factor));
+    if (!engine) return;
+    const factor = e.deltaY < 0 ? 1.15 : 0.85;
+    engine.zoom(factor);
   });
 
-  // Controls
+  // Simulation controls
   document.getElementById("btnPlayPause").addEventListener("click", () => {
     isPlaying = !isPlaying;
     document.getElementById("btnPlayPause").textContent = isPlaying ? "Pause" : "Play";
   });
+
   document.getElementById("btnStep").addEventListener("click", () => {
-    tickSim();
-    render();
+    if (!engine) return;
+    engine.tick();
+    updateTelemetry();
+    renderFrame(1.0);
   });
+
   document.getElementById("btnReset").addEventListener("click", () => {
-    tick = 0;
-    ship.x = 8.0;
-    ship.y = 8.0;
-    panX = 400;
-    panY = 120;
-    zoom = 1.0;
+    if (!engine) return;
+    engine = new WasmEngine(canvas.width, canvas.height, BigInt(Math.floor(Math.random() * 100000)));
+    updateTelemetry();
+    renderFrame(1.0);
   });
-})();
+}
+
+window.addEventListener("DOMContentLoaded", main);
