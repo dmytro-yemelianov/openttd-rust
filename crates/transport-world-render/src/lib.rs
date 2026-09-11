@@ -58,6 +58,9 @@ impl WorldRenderer {
                     TileKind::House => {
                         tiles::draw_tile_town(tile, BuildingKind::Residential, map, &mut sprites);
                     }
+                    TileKind::Rail => {
+                        tiles::draw_tile_rail(tile, map, &mut sprites);
+                    }
                     _ => {
                         tiles::draw_tile_terrain(tile, map, &mut sprites);
                     }

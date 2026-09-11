@@ -133,6 +133,8 @@ pub enum SpriteId {
     Station(StationID),
     Peep,
     WaterSurface,
+    RailTrack(transport_types::TrackBits),
+    RailSignal(transport_types::SignalType, transport_types::SignalState),
     Custom(u32),
 }
 

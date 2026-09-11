@@ -216,6 +216,29 @@ impl RenderBackend for SoftwareFramebuffer {
                     }
                 }
             }
+            SpriteId::RailTrack(bits) => {
+                self.draw_isometric_diamond(cx, cy, 16, 8, Color::rgba(70, 70, 75, 255));
+                if bits.contains(transport_types::Track::X) {
+                    for d in -7..=7 {
+                        self.set_pixel(cx + d * 2, cy + d, Color::rgba(180, 180, 190, 255));
+                    }
+                }
+                if bits.contains(transport_types::Track::Y) {
+                    for d in -7..=7 {
+                        self.set_pixel(cx - d * 2, cy + d, Color::rgba(180, 180, 190, 255));
+                    }
+                }
+            }
+            SpriteId::RailSignal(_, state) => {
+                let sig_col = match state {
+                    transport_types::SignalState::Green => Color::rgba(40, 240, 40, 255),
+                    transport_types::SignalState::Red => Color::rgba(240, 40, 40, 255),
+                };
+                for dy in -5..=-2 {
+                    self.set_pixel(cx, cy + dy, Color::rgba(50, 50, 50, 255));
+                }
+                self.set_pixel(cx, cy - 6, sig_col);
+            }
             _ => {
                 self.set_pixel(cx, cy, tint);
             }
