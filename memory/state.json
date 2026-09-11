@@ -1,21 +1,29 @@
 {
   "project": "openttd-rust",
-  "active_task": null,
+  "active_phase": "phase_4",
+  "active_task": "task_04_people_journeys",
   "updated_at": "2026-09-11",
   "baseline": {
-    "crates_count": 12,
+    "crates_count": 13,
     "cargo_check": "clean (0 errors, 0 warnings)",
-    "cargo_test": "78 passed, 0 failures, 100% pass rate",
+    "cargo_test": "111 passed, 0 failures, 100% pass rate",
     "graph_indexed": true,
     "graph_persisted": ".codebase-memory/graph.db.zst"
   },
   "tasks": {
+    "task_00_oracle": {
+      "name": "C++ reference oracle, baseset extraction and canonical trace capture",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [],
+      "target_crates": ["tools", "assets"]
+    },
     "task_01_commands": {
       "name": "Commands and observable failures",
       "card": "memory/tasks/01_commands.md",
       "status": "completed",
       "blocked_reason": null,
-      "prerequisites": [],
+      "prerequisites": ["task_00_oracle"],
       "target_crates": [
         "transport-sim",
         "transport-api"
@@ -47,26 +55,64 @@
         "transport-types"
       ]
     },
-    "task_04_snapshots": {
-      "name": "Recoverable snapshots",
-      "card": "memory/tasks/04_snapshots.md",
+    "task_01_world_render": {
+      "name": "OpenTTD 3D projection, 19 slopes, and topological DAG sorter",
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
         "task_03_validation"
       ],
       "target_crates": [
-        "transport-orm",
+        "transport-render",
+        "transport-world-render"
+      ]
+    },
+    "task_02_station_goods": {
+      "name": "Station GoodsEntry, multi-tier cargo acceptance & waiting queues",
+      "card": "memory/tasks/02_station_goods.md",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_01_world_render"
+      ],
+      "target_crates": [
+        "transport-world",
         "transport-sim"
       ]
     },
-    "task_05_transport_slice": {
+    "task_02_order_execution": {
+      "name": "Shared order lists, station destinations & deterministic execution",
+      "card": "memory/tasks/02_order_execution.md",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_02_station_goods"
+      ],
+      "target_crates": [
+        "transport-sim",
+        "transport-types"
+      ]
+    },
+    "task_02_cargo_conservation": {
+      "name": "CargoPacket split/merge & zero-leakage capacity conservation",
+      "card": "memory/tasks/02_cargo_conservation.md",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_02_order_execution"
+      ],
+      "target_crates": [
+        "transport-sim",
+        "transport-world"
+      ]
+    },
+    "task_03_transport_slice": {
       "name": "One working transport slice",
       "card": "memory/tasks/05_transport_slice.md",
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
-        "task_04_snapshots"
+        "task_02_cargo_conservation"
       ],
       "target_crates": [
         "transport-world",
@@ -74,13 +120,104 @@
         "transport-people"
       ]
     },
-    "task_06_optimization": {
-      "name": "Measure and optimize",
+    "task_03_water_a_star": {
+      "name": "Deterministic A* water pathfinding with turn cost penalties",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_03_transport_slice"
+      ],
+      "target_crates": [
+        "transport-sim"
+      ]
+    },
+    "task_04_people_journeys": {
+      "name": "Persistent person identities, multi-leg journeys & turnstiles",
+      "status": "in_progress",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_03_water_a_star"
+      ],
+      "target_crates": [
+        "transport-people"
+      ]
+    },
+    "task_04_host_auth": {
+      "name": "Grasida host authorization and manifest invariants",
+      "status": "planned",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_04_people_journeys"
+      ],
+      "target_crates": [
+        "transport-people",
+        "transport-sim"
+      ]
+    },
+    "task_05_snapshots": {
+      "name": "Recoverable snapshots",
+      "card": "memory/tasks/04_snapshots.md",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_04_host_auth"
+      ],
+      "target_crates": [
+        "transport-orm",
+        "transport-sim"
+      ]
+    },
+    "task_05_api_hardening": {
+      "name": "Wait-free command ingress bus and projection event stream",
+      "status": "planned",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_05_snapshots"
+      ],
+      "target_crates": [
+        "transport-api"
+      ]
+    },
+    "task_06_tools_catchment": {
+      "name": "Interaction controller, catchment overlays & ghost previews",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_05_api_hardening"
+      ],
+      "target_crates": [
+        "transport-tools"
+      ]
+    },
+    "task_06_scenario_engine": {
+      "name": "Procedural integer map generator and scenario objectives",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_06_tools_catchment"
+      ],
+      "target_crates": [
+        "transport-scenario"
+      ]
+    },
+    "task_06_telemetry_dashboard": {
+      "name": "Hierarchical RRD ring buffer & financial sparklines",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_06_scenario_engine"
+      ],
+      "target_crates": [
+        "transport-dashboard"
+      ]
+    },
+    "task_07_optimization": {
+      "name": "Measure and optimize zero-allocation hot path",
       "card": "memory/tasks/06_optimization.md",
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
-        "task_05_transport_slice"
+        "task_06_telemetry_dashboard"
       ],
       "target_crates": [
         "transport-world",
@@ -93,66 +230,21 @@
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
-        "task_06_optimization"
+        "task_07_optimization"
       ],
       "target_crates": [
         "all"
       ]
     },
-    "task_08_presentation": {
-      "name": "Agnostic presentation and rendering layer",
+    "task_07_formal_proofs": {
+      "name": "Complete 16/16 Lean 4 formal proof targets",
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
         "task_07_gates"
       ],
       "target_crates": [
-        "transport-render"
-      ]
-    },
-    "task_09_tools": {
-      "name": "Agnostic interaction controller and dry-run validator",
-      "status": "completed",
-      "blocked_reason": null,
-      "prerequisites": [
-        "task_08_presentation"
-      ],
-      "target_crates": [
-        "transport-tools"
-      ]
-    },
-    "task_10_scenario": {
-      "name": "Procedural map generator and scenario engine",
-      "status": "completed",
-      "blocked_reason": null,
-      "prerequisites": [
-        "task_09_tools"
-      ],
-      "target_crates": [
-        "transport-scenario"
-      ]
-    },
-    "task_11_dashboard": {
-      "name": "Hierarchical telemetry and financial ledger",
-      "status": "completed",
-      "blocked_reason": null,
-      "prerequisites": [
-        "task_10_scenario"
-      ],
-      "target_crates": [
-        "transport-dashboard"
-      ]
-    },
-    "task_12_cli_wasm": {
-      "name": "Interactive CLI runner and WebAssembly canvas host",
-      "status": "completed",
-      "blocked_reason": null,
-      "prerequisites": [
-        "task_11_dashboard"
-      ],
-      "target_crates": [
-        "transport-cli",
-        "transport-wasm"
+        "lean"
       ]
     }
   }

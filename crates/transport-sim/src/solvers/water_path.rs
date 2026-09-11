@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
-use transport_types::enum_::{OrderType, TileKind, VehicleState};
+use transport_types::enum_::{OrderType, TileDirection, TileKind, VehicleState};
 use transport_types::{ServiceId, ServicePriority, TileIndex, VehicleID};
 use transport_world::map::{Map, MapSize};
 
@@ -32,6 +32,7 @@ pub enum PathResult {
 pub struct SearchBuffers {
     visited_gen: Vec<u32>,
     came_from: Vec<TileIndex>,
+    came_from_dir: Vec<Option<TileDirection>>,
     g_score: Vec<u32>,
     current_generation: u32,
     size: MapSize,
@@ -43,6 +44,7 @@ impl SearchBuffers {
         Self {
             visited_gen: vec![0; area],
             came_from: vec![TileIndex::new(0, 0); area],
+            came_from_dir: vec![None; area],
             g_score: vec![u32::MAX; area],
             current_generation: 1,
             size,
@@ -54,6 +56,7 @@ impl SearchBuffers {
             let area = size.area() as usize;
             self.visited_gen.resize(area, 0);
             self.came_from.resize(area, TileIndex::new(0, 0));
+            self.came_from_dir.resize(area, None);
             self.g_score.resize(area, u32::MAX);
             self.size = size;
         }
@@ -79,11 +82,18 @@ impl SearchBuffers {
     }
 
     #[inline(always)]
-    pub fn mark_visited(&mut self, tile: TileIndex, g: u32, parent: TileIndex) {
+    pub fn mark_visited(
+        &mut self,
+        tile: TileIndex,
+        g: u32,
+        parent: TileIndex,
+        dir: Option<TileDirection>,
+    ) {
         let idx = self.index(tile);
         self.visited_gen[idx] = self.current_generation;
         self.g_score[idx] = g;
         self.came_from[idx] = parent;
+        self.came_from_dir[idx] = dir;
     }
 
     #[inline(always)]
@@ -99,22 +109,70 @@ impl SearchBuffers {
     pub fn get_parent(&self, tile: TileIndex) -> TileIndex {
         self.came_from[self.index(tile)]
     }
+
+    #[inline(always)]
+    pub fn get_dir(&self, tile: TileIndex) -> Option<TileDirection> {
+        if self.is_visited(tile) {
+            self.came_from_dir[self.index(tile)]
+        } else {
+            None
+        }
+    }
+}
+
+/// Determine orthogonal direction between adjacent tiles
+#[inline(always)]
+pub fn direction_between(from: TileIndex, to: TileIndex) -> TileDirection {
+    if to.x > from.x {
+        TileDirection::East
+    } else if to.x < from.x {
+        TileDirection::West
+    } else if to.y > from.y {
+        TileDirection::South
+    } else {
+        TileDirection::North
+    }
+}
+
+/// Calculate turn penalty between previous and current direction
+#[inline(always)]
+pub fn turn_cost(from_dir: Option<TileDirection>, to_dir: TileDirection, turn_penalty: u32) -> u32 {
+    match from_dir {
+        None => 0,
+        Some(prev) if prev == to_dir => 0,
+        Some(prev) => {
+            let is_reversal = matches!(
+                (prev, to_dir),
+                (TileDirection::North, TileDirection::South)
+                    | (TileDirection::South, TileDirection::North)
+                    | (TileDirection::East, TileDirection::West)
+                    | (TileDirection::West, TileDirection::East)
+            );
+            if is_reversal {
+                turn_penalty.saturating_mul(3)
+            } else {
+                turn_penalty
+            }
+        }
+    }
 }
 
 /// Budgeted water pathfinding solver running during `Phase::Solvers`.
 pub struct WaterPathSolver {
     pub passability_mode: PassabilityMode,
     pub budget_per_vehicle: usize,
+    pub turn_penalty: u32,
     pub cached_routes: BTreeMap<VehicleID, (TileIndex, Vec<TileIndex>)>,
     buffers: SearchBuffers,
 }
 
 impl WaterPathSolver {
-    /// Create a new solver with a default expansion budget of 512 nodes per vehicle.
+    /// Create a new solver with a default expansion budget of 512 nodes per vehicle and turn penalty of 4.
     pub fn new() -> Self {
         Self {
             passability_mode: PassabilityMode::StrictWater,
             budget_per_vehicle: 512,
+            turn_penalty: 4,
             cached_routes: BTreeMap::new(),
             buffers: SearchBuffers::new(MapSize::new(1, 1)),
         }
@@ -129,6 +187,12 @@ impl WaterPathSolver {
     /// Configure maximum node expansions per vehicle per tick.
     pub fn with_budget(mut self, budget: usize) -> Self {
         self.budget_per_vehicle = budget;
+        self
+    }
+
+    /// Configure turn cost penalty for changing direction (straight paths favored).
+    pub fn with_turn_penalty(mut self, penalty: u32) -> Self {
+        self.turn_penalty = penalty;
         self
     }
 
@@ -180,8 +244,8 @@ impl WaterPathSolver {
         // Priority Queue: (f_score, g_score, tile)
         let mut open_set: BinaryHeap<Reverse<(u32, u32, TileIndex)>> = BinaryHeap::new();
 
-        let h_start = manhattan_distance(start, target);
-        self.buffers.mark_visited(start, 0, start);
+        let h_start = manhattan_distance(start, target).saturating_mul(10);
+        self.buffers.mark_visited(start, 0, start, None);
         open_set.push(Reverse((h_start, 0, start)));
 
         let mut expansions = 0;
@@ -229,16 +293,21 @@ impl WaterPathSolver {
                 },
             ];
 
-            let next_g = current_g.saturating_add(1);
+            let prev_dir = self.buffers.get_dir(current_tile);
 
             for candidate in neighbors.into_iter().flatten() {
                 if !self.is_passable(candidate, target, map) {
                     continue;
                 }
 
+                let dir = direction_between(current_tile, candidate);
+                let penalty = turn_cost(prev_dir, dir, self.turn_penalty);
+                let step_cost = 10u32.saturating_add(penalty);
+                let next_g = current_g.saturating_add(step_cost);
+
                 if next_g < self.buffers.get_g(candidate) {
-                    self.buffers.mark_visited(candidate, next_g, current_tile);
-                    let h = manhattan_distance(candidate, target);
+                    self.buffers.mark_visited(candidate, next_g, current_tile, Some(dir));
+                    let h = manhattan_distance(candidate, target).saturating_mul(10);
                     let f = next_g.saturating_add(h);
                     open_set.push(Reverse((f, next_g, candidate)));
                 }

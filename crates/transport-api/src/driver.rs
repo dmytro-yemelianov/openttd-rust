@@ -119,6 +119,22 @@ impl ApiSubsystemDriver {
                     list.push(order.clone());
                 }
             }
+            Command::DeleteOrderFromList {
+                order_list_id,
+                order_index,
+            } => {
+                if let Some(list) = ctx.world.order_lists.get_mut(order_list_id) {
+                    if (order_index.0 as usize) < list.len() {
+                        list.remove(order_index.0 as usize);
+                    }
+                }
+            }
+            Command::CloneOrderList { source_id } => {
+                if let Some(source_list) = ctx.world.order_lists.get(source_id).cloned() {
+                    let id = transport_types::OrderListID((ctx.world.order_lists.len() + 1) as u32);
+                    ctx.world.order_lists.insert(id, source_list);
+                }
+            }
             Command::LoadCargo {
                 vehicle_id,
                 station_id,

@@ -5,11 +5,13 @@
 //! - Command processing
 //! - Simulation ticks (movement, loading/unloading, economy, etc.)
 
+pub mod cargo;
 pub mod drivers;
 pub mod kernel;
 pub mod oracle;
 pub mod solvers;
 
+pub use cargo::*;
 pub use drivers::*;
 pub use kernel::*;
 pub use oracle::*;
@@ -59,6 +61,8 @@ pub enum CommandSuccess {
     VehiclePurchased(VehicleID),
     OrderListCreated(OrderListID),
     OrderAdded,
+    OrderDeleted,
+    OrderListCloned(OrderListID),
     CargoLoaded {
         transferred: transport_types::unit::CargoAmount,
     },
@@ -81,6 +85,7 @@ pub enum CommandFailure {
     StationNotFound(StationID),
     VehicleNotFound(VehicleID),
     OrderListNotFound(OrderListID),
+    OrderIndexOutOfBounds { index: OrderIndex, count: u16 },
     InsufficientFunds { required: Money, available: Money },
     OutOfBounds(TileIndex),
     TileOccupied(TileIndex),
@@ -266,6 +271,15 @@ pub enum Command {
         order_list_id: OrderListID,
         order: OrderType,
     },
+    /// Delete an order from an order list
+    DeleteOrderFromList {
+        order_list_id: OrderListID,
+        order_index: OrderIndex,
+    },
+    /// Clone an existing order list
+    CloneOrderList {
+        source_id: OrderListID,
+    },
     /// Load cargo at a station
     LoadCargo {
         vehicle_id: VehicleID,
@@ -291,6 +305,8 @@ impl Command {
             Command::PurchaseVehicle { .. } => "PurchaseVehicle",
             Command::CreateOrderList { .. } => "CreateOrderList",
             Command::AddOrderToList { .. } => "AddOrderToList",
+            Command::DeleteOrderFromList { .. } => "DeleteOrderFromList",
+            Command::CloneOrderList { .. } => "CloneOrderList",
             Command::LoadCargo { .. } => "LoadCargo",
             Command::UnloadCargo { .. } => "UnloadCargo",
         }
@@ -593,6 +609,56 @@ impl Simulator {
                 list.push(order.clone());
                 CommandResult::Success(CommandSuccess::OrderAdded)
             }
+            Command::DeleteOrderFromList {
+                order_list_id,
+                order_index,
+            } => {
+                let list = match self.world.order_lists.get_mut(order_list_id) {
+                    Some(l) => l,
+                    None => {
+                        return CommandResult::Failure(CommandFailure::OrderListNotFound(
+                            *order_list_id,
+                        ))
+                    }
+                };
+                let idx = order_index.0 as usize;
+                if idx >= list.len() {
+                    return CommandResult::Failure(CommandFailure::OrderIndexOutOfBounds {
+                        index: *order_index,
+                        count: list.len() as u16,
+                    });
+                }
+                list.remove(idx);
+
+                // Update referencing vehicles
+                for v in self.world.vehicles.values_mut() {
+                    if v.orders == *order_list_id {
+                        if let Some(curr) = v.current_order {
+                            if list.is_empty() {
+                                v.current_order = None;
+                                v.state = VehicleState::Idle;
+                            } else if (curr.0 as usize) >= list.len() {
+                                v.current_order = Some(OrderIndex(0));
+                            }
+                        }
+                    }
+                }
+                CommandResult::Success(CommandSuccess::OrderDeleted)
+            }
+            Command::CloneOrderList { source_id } => {
+                let source_orders = match self.world.order_lists.get(source_id) {
+                    Some(l) => l.clone(),
+                    None => {
+                        return CommandResult::Failure(CommandFailure::OrderListNotFound(*source_id))
+                    }
+                };
+                let new_id = match self.next_order_list_id_checked() {
+                    Ok(id) => id,
+                    Err(f) => return CommandResult::Failure(f),
+                };
+                self.world.order_lists.insert(new_id, source_orders);
+                CommandResult::Success(CommandSuccess::OrderListCloned(new_id))
+            }
             Command::LoadCargo {
                 vehicle_id,
                 station_id,
@@ -755,7 +821,7 @@ impl Simulator {
     }
 
     /// Advance vehicle order progression deterministically without arbitrary thresholds.
-    fn advance_vehicle_orders(&mut self, vehicle_id: VehicleID) {
+    pub fn advance_vehicle_orders(&mut self, vehicle_id: VehicleID) {
         let vehicle = match self.world.vehicles.get_mut(&vehicle_id) {
             Some(v) => v,
             None => return,
@@ -814,6 +880,9 @@ impl Simulator {
                         s.tiles.first().copied(),
                     ),
                     None => {
+                        // Destination station deleted/invalid: gracefully advance order to avoid permanent vehicle freeze
+                        let next_idx = (current_idx + 1) % orders.len();
+                        vehicle.current_order = Some(OrderIndex(next_idx as u16));
                         vehicle.state = VehicleState::Idle;
                         return;
                     }
@@ -1561,5 +1630,64 @@ mod tests {
             sim.world.companies.get(&company_id).unwrap().money,
             Money(500)
         );
+    }
+
+    #[test]
+    fn test_shared_order_list_multi_vehicle_sync() {
+        let mut sim = Simulator::new(MapSize::new(10, 10));
+        let list_id = match sim.process_command(Command::CreateOrderList {}) {
+            CommandResult::Success(CommandSuccess::OrderListCreated(id)) => id,
+            _ => panic!("Expected order list created"),
+        };
+
+        sim.process_command(Command::AddOrderToList {
+            order_list_id: list_id,
+            order: OrderType::WaitTime(5),
+        });
+        sim.process_command(Command::AddOrderToList {
+            order_list_id: list_id,
+            order: OrderType::WaitTime(10),
+        });
+
+        // Spawn two vehicles sharing list_id
+        let v1 = Vehicle::new(VehicleID(1), CompanyID(0), EngineID(0), transport_types::enum_::VehicleKind::Ship, TileIndex::new(0, 0), list_id);
+        let v2 = Vehicle::new(VehicleID(2), CompanyID(0), EngineID(0), transport_types::enum_::VehicleKind::Ship, TileIndex::new(1, 1), list_id);
+        sim.world.vehicles.insert(VehicleID(1), v1);
+        sim.world.vehicles.insert(VehicleID(2), v2);
+
+        sim.tick();
+        // Both vehicles execute Order 0 (WaitTime(5))
+        assert_eq!(sim.world.vehicles.get(&VehicleID(1)).unwrap().current_order, Some(OrderIndex(0)));
+        assert_eq!(sim.world.vehicles.get(&VehicleID(2)).unwrap().current_order, Some(OrderIndex(0)));
+
+        // Delete order 0 -> both vehicles clamp to order 0 which is now WaitTime(10)
+        let del_res = sim.process_command(Command::DeleteOrderFromList {
+            order_list_id: list_id,
+            order_index: OrderIndex(0),
+        });
+        assert_eq!(del_res, CommandResult::Success(CommandSuccess::OrderDeleted));
+
+        assert_eq!(sim.world.order_lists.get(&list_id).unwrap().len(), 1);
+        assert_eq!(sim.world.order_lists.get(&list_id).unwrap()[0], OrderType::WaitTime(10));
+    }
+
+    #[test]
+    fn test_order_progression_when_station_deleted() {
+        let mut sim = Simulator::new(MapSize::new(10, 10));
+        let list_id = OrderListID(1);
+        let station_id = StationID(99); // nonexistent/deleted station
+        sim.world.order_lists.insert(list_id, vec![
+            OrderType::GoToStation { station_id, conditions: None },
+            OrderType::WaitTime(2),
+        ]);
+
+        let v = Vehicle::new(VehicleID(1), CompanyID(0), EngineID(0), transport_types::enum_::VehicleKind::Ship, TileIndex::new(0, 0), list_id);
+        sim.world.vehicles.insert(VehicleID(1), v);
+
+        // Tick 1: attempts to go to nonexistent station -> gracefully skips to next order (WaitTime(2))
+        sim.tick();
+        let veh = sim.world.vehicles.get(&VehicleID(1)).unwrap();
+        assert_eq!(veh.current_order, Some(OrderIndex(1)));
+        assert_eq!(veh.state, VehicleState::Idle);
     }
 }
