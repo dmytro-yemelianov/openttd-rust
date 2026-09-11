@@ -48,6 +48,8 @@ pub struct Peep {
     pub origin_tile: TileIndex,
     pub current_tile: TileIndex,
     pub destination_station: StationID,
+    pub journey_legs: Vec<StationID>,
+    pub current_leg: usize,
     pub state: PeepState,
     pub sub_tile: (u8, u8), // Sub-tile coordinate (0..15, 0..15)
     pub wallet: Money,
@@ -63,6 +65,8 @@ impl Peep {
             origin_tile,
             current_tile: origin_tile,
             destination_station,
+            journey_legs: vec![destination_station],
+            current_leg: 0,
             state: PeepState::AtOrigin,
             sub_tile: (8, 8),
             wallet,
@@ -70,6 +74,15 @@ impl Peep {
             wait_ticks: 0,
             role: StaffRole::Passenger,
         }
+    }
+
+    pub fn with_journey_legs(mut self, legs: Vec<StationID>) -> Self {
+        if let Some(&first) = legs.first() {
+            self.destination_station = first;
+        }
+        self.journey_legs = legs;
+        self.current_leg = 0;
+        self
     }
 
     pub fn with_role(mut self, role: StaffRole) -> Self {

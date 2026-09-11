@@ -1,12 +1,12 @@
 {
   "project": "openttd-rust",
-  "active_phase": "phase_4",
-  "active_task": "task_04_people_journeys",
+  "active_phase": "phase_5",
+  "active_task": "task_05_api_hardening",
   "updated_at": "2026-09-11",
   "baseline": {
     "crates_count": 13,
     "cargo_check": "clean (0 errors, 0 warnings)",
-    "cargo_test": "111 passed, 0 failures, 100% pass rate",
+    "cargo_test": "115 passed, 0 failures, 100% pass rate",
     "graph_indexed": true,
     "graph_persisted": ".codebase-memory/graph.db.zst"
   },
@@ -133,7 +133,7 @@
     },
     "task_04_people_journeys": {
       "name": "Persistent person identities, multi-leg journeys & turnstiles",
-      "status": "in_progress",
+      "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
         "task_03_water_a_star"
@@ -144,7 +144,7 @@
     },
     "task_04_host_auth": {
       "name": "Grasida host authorization and manifest invariants",
-      "status": "planned",
+      "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
         "task_04_people_journeys"
@@ -169,7 +169,7 @@
     },
     "task_05_api_hardening": {
       "name": "Wait-free command ingress bus and projection event stream",
-      "status": "planned",
+      "status": "in_progress",
       "blocked_reason": null,
       "prerequisites": [
         "task_05_snapshots"

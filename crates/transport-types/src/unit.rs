@@ -47,7 +47,7 @@ impl Speed {
 }
 
 /// Money in smallest currency unit (cents)
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub struct Money(pub i64); // Using i64 for large amounts
 
 impl Money {
