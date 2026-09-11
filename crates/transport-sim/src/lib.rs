@@ -82,6 +82,7 @@ pub enum CommandSuccess {
         tile: TileIndex,
         signal: transport_types::SignalType,
     },
+    WagonAttached(VehicleID),
     Done,
 }
 
@@ -329,6 +330,12 @@ pub enum Command {
         signal: transport_types::SignalType,
         one_way: bool,
     },
+    /// Attach a trailing wagon to an existing train consist
+    AttachWagon {
+        company_id: CompanyID,
+        vehicle_id: VehicleID,
+        wagon_def: transport_world::train::TrainWagonDef,
+    },
 }
 
 impl Command {
@@ -347,6 +354,7 @@ impl Command {
             Command::BuildRail { .. } => "BuildRail",
             Command::RemoveRail { .. } => "RemoveRail",
             Command::BuildSignal { .. } => "BuildSignal",
+            Command::AttachWagon { .. } => "AttachWagon",
         }
     }
 }
@@ -626,6 +634,31 @@ impl Simulator {
                     *order_list_id,
                 );
                 self.world.vehicles.insert(vehicle_id, vehicle);
+
+                if *kind == transport_types::enum_::VehicleKind::Train {
+                    let track = self
+                        .world
+                        .map
+                        .get_rail_tracks(*position)
+                        .map(|tb| {
+                            if tb.contains(transport_types::Track::X) {
+                                transport_types::Track::X
+                            } else if tb.contains(transport_types::Track::Y) {
+                                transport_types::Track::Y
+                            } else {
+                                transport_types::Track::X
+                            }
+                        })
+                        .unwrap_or(transport_types::Track::X);
+                    let consist = transport_world::train::TrainConsist::new(
+                        vehicle_id,
+                        transport_world::train::TrainEngineDef::default_steam(),
+                        *position,
+                        track,
+                    );
+                    self.world.train_consists.insert(vehicle_id, consist);
+                }
+
                 CommandResult::Success(CommandSuccess::VehiclePurchased(vehicle_id))
             }
             Command::CreateOrderList {} => {
@@ -887,6 +920,58 @@ impl Simulator {
                     }
                 }
             }
+            Command::AttachWagon {
+                company_id,
+                vehicle_id,
+                wagon_def,
+            } => {
+                let company = match self.world.companies.get_mut(company_id) {
+                    Some(c) => c,
+                    None => {
+                        return CommandResult::Failure(CommandFailure::CompanyNotFound(*company_id))
+                    }
+                };
+                if company.money.0 < wagon_def.cost.0 {
+                    return CommandResult::Failure(CommandFailure::InsufficientFunds {
+                        required: wagon_def.cost,
+                        available: company.money,
+                    });
+                }
+                company.money = match company.money.sub_checked(wagon_def.cost) {
+                    Ok(m) => m,
+                    Err(_) => {
+                        return CommandResult::Failure(CommandFailure::InsufficientFunds {
+                            required: wagon_def.cost,
+                            available: company.money,
+                        })
+                    }
+                };
+                let consist = match self.world.train_consists.get_mut(vehicle_id) {
+                    Some(c) => c,
+                    None => {
+                        return CommandResult::Failure(CommandFailure::VehicleNotFound(*vehicle_id))
+                    }
+                };
+                let (last_pos, last_track) = consist
+                    .wagons
+                    .last()
+                    .map(|w| (w.position, w.track))
+                    .unwrap_or_else(|| {
+                        let pos = self
+                            .world
+                            .vehicles
+                            .get(vehicle_id)
+                            .map(|v| v.position)
+                            .unwrap_or(TileIndex::new(0, 0));
+                        (pos, consist.current_track)
+                    });
+                consist.wagons.push(transport_world::train::TrainWagon::new(
+                    wagon_def.clone(),
+                    last_pos,
+                    last_track,
+                ));
+                CommandResult::Success(CommandSuccess::WagonAttached(*vehicle_id))
+            }
         }
     }
 
@@ -1024,8 +1109,21 @@ impl Simulator {
                     vehicle.state = VehicleState::Loading;
                 } else if let Some(target) = target_tile {
                     vehicle.state = VehicleState::Traveling;
+                    let prev_pos = vehicle.position;
                     let next_pos = step_towards(vehicle.position, target, &self.world.map);
                     vehicle.position = next_pos;
+                    if let Some(consist) = self.world.train_consists.get_mut(&vehicle_id) {
+                        let mut p_pos = prev_pos;
+                        let mut p_track = consist.current_track;
+                        for wagon in &mut consist.wagons {
+                            let temp_pos = wagon.position;
+                            let temp_track = wagon.track;
+                            wagon.position = p_pos;
+                            wagon.track = p_track;
+                            p_pos = temp_pos;
+                            p_track = temp_track;
+                        }
+                    }
                     let arrived = self
                         .world
                         .stations
@@ -1047,8 +1145,21 @@ impl Simulator {
                     vehicle.state = VehicleState::Idle;
                 } else {
                     vehicle.state = VehicleState::Traveling;
+                    let prev_pos = vehicle.position;
                     let next_pos = step_towards(vehicle.position, target, &self.world.map);
                     vehicle.position = next_pos;
+                    if let Some(consist) = self.world.train_consists.get_mut(&vehicle_id) {
+                        let mut p_pos = prev_pos;
+                        let mut p_track = consist.current_track;
+                        for wagon in &mut consist.wagons {
+                            let temp_pos = wagon.position;
+                            let temp_track = wagon.track;
+                            wagon.position = p_pos;
+                            wagon.track = p_track;
+                            p_pos = temp_pos;
+                            p_track = temp_track;
+                        }
+                    }
                     if vehicle.position == target {
                         let next_idx = (current_idx + 1) % orders.len();
                         vehicle.current_order = Some(OrderIndex(next_idx as u16));

@@ -13,6 +13,7 @@ fn print_help() {
     println!("Options:");
     println!("  --ticks <N>      Run simulation headlessly for N ticks and display report");
     println!("  --demo           Run live simulation demo (30 ticks with animated screen refresh)");
+    println!("  --demo-rail      Run live PBS railway demo (30 ticks with animated ASCII/ANSI train tracking)");
     println!("  --json           Run for 100 ticks and export state as JSON");
     println!("  --prometheus     Run for 100 ticks and export metrics in Prometheus format");
     println!("  --help, -h       Show this help message");
@@ -23,6 +24,7 @@ fn main() {
 
     let mut ticks = 100;
     let mut is_demo = false;
+    let mut is_demo_rail = false;
     let mut export_mode_json = false;
     let mut export_mode_prom = false;
 
@@ -35,6 +37,10 @@ fn main() {
             }
             "--demo" => {
                 is_demo = true;
+                i += 1;
+            }
+            "--demo-rail" => {
+                is_demo_rail = true;
                 i += 1;
             }
             "--json" => {
@@ -62,8 +68,12 @@ fn main() {
         }
     }
 
-    let scenario = ScenarioDefinition::default();
-    let mut app = GameApp::new(scenario);
+    let mut app = if is_demo_rail {
+        GameApp::new_rail_demo()
+    } else {
+        let scenario = ScenarioDefinition::default();
+        GameApp::new(scenario)
+    };
 
     if export_mode_json {
         app.run_ticks(ticks);
@@ -81,7 +91,7 @@ fn main() {
         return;
     }
 
-    if is_demo {
+    if is_demo || is_demo_rail {
         println!("\x1b[2J\x1b[H"); // Clear screen
         println!("Starting openttd-rust Live Simulation Demo...");
         for _ in 0..30 {

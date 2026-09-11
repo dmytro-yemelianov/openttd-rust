@@ -228,6 +228,30 @@ impl RenderBackend for SoftwareFramebuffer {
                         self.set_pixel(cx - d * 2, cy + d, Color::rgba(180, 180, 190, 255));
                     }
                 }
+                if bits.contains(transport_types::Track::Upper) {
+                    for d in -6i32..=6i32 {
+                        let py = cy - 4 + (d.abs() / 2);
+                        self.set_pixel(cx + d, py, Color::rgba(180, 180, 190, 255));
+                    }
+                }
+                if bits.contains(transport_types::Track::Lower) {
+                    for d in -6i32..=6i32 {
+                        let py = cy + 4 - (d.abs() / 2);
+                        self.set_pixel(cx + d, py, Color::rgba(180, 180, 190, 255));
+                    }
+                }
+                if bits.contains(transport_types::Track::Left) {
+                    for d in -4i32..=4i32 {
+                        let px = cx - 8 + d.abs() * 2;
+                        self.set_pixel(px, cy + d, Color::rgba(180, 180, 190, 255));
+                    }
+                }
+                if bits.contains(transport_types::Track::Right) {
+                    for d in -4i32..=4i32 {
+                        let px = cx + 8 - d.abs() * 2;
+                        self.set_pixel(px, cy + d, Color::rgba(180, 180, 190, 255));
+                    }
+                }
             }
             SpriteId::RailSignal(_, state) => {
                 let sig_col = match state {

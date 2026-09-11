@@ -15,6 +15,29 @@ export class WasmEngine {
         wasm.__wbg_wasmengine_free(ptr, 0);
     }
     /**
+     * Build rail on a tile (0: X, 1: Y, 2: Upper, 3: Lower, 4: Left, 5: Right).
+     * @param {number} x
+     * @param {number} y
+     * @param {number} track_dir
+     * @returns {boolean}
+     */
+    build_rail(x, y, track_dir) {
+        const ret = wasm.wasmengine_build_rail(this.__wbg_ptr, x, y, track_dir);
+        return ret !== 0;
+    }
+    /**
+     * Build a signal on a rail tile (3: PathSignal).
+     * @param {number} x
+     * @param {number} y
+     * @param {number} signal_type
+     * @param {boolean} one_way
+     * @returns {boolean}
+     */
+    build_signal(x, y, signal_type, one_way) {
+        const ret = wasm.wasmengine_build_signal(this.__wbg_ptr, x, y, signal_type, one_way);
+        return ret !== 0;
+    }
+    /**
      * Current tick count.
      * @returns {number}
      */
@@ -92,6 +115,16 @@ export class WasmEngine {
     screen_to_tile(sx, sy) {
         const ret = wasm.wasmengine_screen_to_tile(this.__wbg_ptr, sx, sy);
         return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
+    }
+    /**
+     * Spawn a train consist at the given tile coordinates.
+     * @param {number} x
+     * @param {number} y
+     * @returns {boolean}
+     */
+    spawn_train(x, y) {
+        const ret = wasm.wasmengine_spawn_train(this.__wbg_ptr, x, y);
+        return ret !== 0;
     }
     /**
      * Submit a command JSON payload for authoritative simulation execution.

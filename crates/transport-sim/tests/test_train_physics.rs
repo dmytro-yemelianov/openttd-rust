@@ -1,5 +1,5 @@
 use transport_types::unit::CargoAmount;
-use transport_types::{CargoType, EngineID, TileIndex, Track, VehicleID};
+use transport_types::{CargoType, TileIndex, Track, VehicleID};
 use transport_world::train::{TrainConsist, TrainEngineDef, TrainWagon, TrainWagonDef};
 
 #[test]

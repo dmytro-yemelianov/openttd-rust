@@ -49,6 +49,34 @@ impl SceneBuilder {
                     Color::WHITE,
                 ));
 
+                // Rail track and signal overlay if this tile is a rail tile
+                if tile.base.kind == transport_types::enum_::TileKind::Rail {
+                    if let Some(info) = world.map.get_rail_info(tile_idx) {
+                        let track_depth = calculate_isometric_depth(
+                            x,
+                            y,
+                            tile.base.height,
+                            RenderLayer::Infrastructure,
+                        );
+                        self.items.push(RenderItem::new(
+                            screen_pos,
+                            SpriteId::RailTrack(info.tracks),
+                            track_depth,
+                            Color::WHITE,
+                        ));
+
+                        if info.signal != transport_types::SignalType::None {
+                            let sig_depth = track_depth + 0.1;
+                            self.items.push(RenderItem::new(
+                                screen_pos,
+                                SpriteId::RailSignal(info.signal, info.signal_state),
+                                sig_depth,
+                                Color::WHITE,
+                            ));
+                        }
+                    }
+                }
+
                 // Station overlay if this tile belongs to a station
                 if let Some(&station_id) = world.tile_to_station.get(&tile_idx) {
                     let st_depth =
@@ -116,6 +144,31 @@ impl SceneBuilder {
                 depth,
                 Color::WHITE,
             ));
+
+            // Trailing wagons if this vehicle is a multi-unit train consist
+            if let Some(consist) = world.train_consists.get(&vid) {
+                for (w_idx, wagon) in consist.wagons.iter().enumerate() {
+                    let w_elev = world
+                        .map
+                        .get(wagon.position)
+                        .map(|t| t.base.height)
+                        .unwrap_or(0);
+                    let w_pos = camera.world_to_screen(wagon.position, (8, 8), w_elev);
+                    let w_depth = calculate_isometric_depth(
+                        wagon.position.x,
+                        wagon.position.y,
+                        w_elev,
+                        RenderLayer::Vehicle,
+                    ) - 0.01 * (w_idx as f32 + 1.0);
+
+                    self.items.push(RenderItem::new(
+                        w_pos,
+                        SpriteId::Vehicle(transport_types::enum_::VehicleKind::Train, heading),
+                        w_depth,
+                        Color::rgba(200, 200, 210, 255),
+                    ));
+                }
+            }
         }
 
         // 4. Stable sort all items back-to-front by depth (Painter's algorithm)

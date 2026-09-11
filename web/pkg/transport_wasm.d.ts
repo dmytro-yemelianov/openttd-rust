@@ -8,6 +8,14 @@ export class WasmEngine {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Build rail on a tile (0: X, 1: Y, 2: Upper, 3: Lower, 4: Left, 5: Right).
+     */
+    build_rail(x: number, y: number, track_dir: number): boolean;
+    /**
+     * Build a signal on a rail tile (3: PathSignal).
+     */
+    build_signal(x: number, y: number, signal_type: number, one_way: boolean): boolean;
+    /**
      * Current tick count.
      */
     get_tick(): number;
@@ -43,6 +51,10 @@ export class WasmEngine {
      * Unproject screen coordinate to encoded packed tile `(y << 16) | x`.
      */
     screen_to_tile(sx: number, sy: number): number | undefined;
+    /**
+     * Spawn a train consist at the given tile coordinates.
+     */
+    spawn_train(x: number, y: number): boolean;
     /**
      * Submit a command JSON payload for authoritative simulation execution.
      */
@@ -84,6 +96,9 @@ export interface InitOutput {
     readonly wasmengine_screen_to_tile: (a: number, b: number, c: number) => number;
     readonly wasmengine_telemetry_json: (a: number) => [number, number];
     readonly wasmengine_submit_command_json: (a: number, b: number, c: number) => number;
+    readonly wasmengine_build_rail: (a: number, b: number, c: number, d: number) => number;
+    readonly wasmengine_build_signal: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly wasmengine_spawn_train: (a: number, b: number, c: number) => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

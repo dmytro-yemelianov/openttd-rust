@@ -47,16 +47,29 @@ pub fn render_terminal_viewport(
             // Check if cursor is on this tile
             let is_cursor = cursor == Some(tile_idx);
 
-            // Check if vehicle is on this tile
-            let has_vehicle = world.vehicles.values().any(|v| v.position == tile_idx);
+            // Check if vehicle or wagon is on this tile
+            let vehicle_opt = world.vehicles.values().find(|v| v.position == tile_idx);
+            let is_wagon = world
+                .train_consists
+                .values()
+                .any(|c| c.wagons.iter().any(|w| w.position == tile_idx));
 
             if is_cursor {
                 out.push_str(&format!("{ANSI_MAGENTA}[] {ANSI_RESET}"));
                 continue;
             }
 
-            if has_vehicle {
-                out.push_str(&format!("{ANSI_WHITE_BOLD}🚢 {ANSI_RESET}"));
+            if let Some(v) = vehicle_opt {
+                if v.kind == transport_types::enum_::VehicleKind::Train {
+                    out.push_str(&format!("{ANSI_YELLOW}🚂 {ANSI_RESET}"));
+                } else {
+                    out.push_str(&format!("{ANSI_WHITE_BOLD}🚢 {ANSI_RESET}"));
+                }
+                continue;
+            }
+
+            if is_wagon {
+                out.push_str(&format!("{ANSI_CYAN_WATER}🚃 {ANSI_RESET}"));
                 continue;
             }
 
@@ -80,6 +93,30 @@ pub fn render_terminal_viewport(
                     TileKind::Trees => {
                         out.push_str(&format!("{ANSI_GREEN}♣ {ANSI_RESET}"));
                     }
+                    TileKind::Rail => {
+                        if let Some(info) = world.map.get_rail_info(tile_idx) {
+                            if info.signal != transport_types::SignalType::None {
+                                let sig_col = if info.signal_state == transport_types::SignalState::Green {
+                                    "\x1b[32;40m"
+                                } else {
+                                    "\x1b[31;40m"
+                                };
+                                out.push_str(&format!("{sig_col}🚦{ANSI_RESET}"));
+                            } else if info.tracks.contains(transport_types::Track::X)
+                                && info.tracks.contains(transport_types::Track::Y)
+                            {
+                                out.push_str(&format!("{ANSI_GRAY}╬╬{ANSI_RESET}"));
+                            } else if info.tracks.contains(transport_types::Track::X) {
+                                out.push_str(&format!("{ANSI_GRAY}══{ANSI_RESET}"));
+                            } else if info.tracks.contains(transport_types::Track::Y) {
+                                out.push_str(&format!("{ANSI_GRAY}║║{ANSI_RESET}"));
+                            } else {
+                                out.push_str(&format!("{ANSI_GRAY}═╝{ANSI_RESET}"));
+                            }
+                        } else {
+                            out.push_str(&format!("{ANSI_GRAY}══{ANSI_RESET}"));
+                        }
+                    }
                     _ => {
                         out.push_str(&format!("{ANSI_GRAY}??{ANSI_RESET}"));
                     }
@@ -93,7 +130,7 @@ pub fn render_terminal_viewport(
 
     out.push_str("└──────────────────────────────────────────────────────────────────┘\n");
     out.push_str(&format!(
-        " Legend: {ANSI_CYAN_WATER}~~{ANSI_RESET} Water | {ANSI_GREEN}..{ANSI_RESET} Grass | {ANSI_YELLOW}⌂ {ANSI_RESET} Town House | {ANSI_YELLOW}⚓ {ANSI_RESET} Dock | {ANSI_WHITE_BOLD}🚢 {ANSI_RESET} Vessel\n"
+        " Legend: {ANSI_CYAN_WATER}~~{ANSI_RESET} Water | {ANSI_GREEN}..{ANSI_RESET} Grass | {ANSI_YELLOW}⌂ {ANSI_RESET} Town | {ANSI_YELLOW}⚓ {ANSI_RESET} Dock | {ANSI_GRAY}══{ANSI_RESET} Track | 🚦 Signal | 🚂 Train | 🚃 Wagon\n"
     ));
     out
 }

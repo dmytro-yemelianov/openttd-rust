@@ -10,6 +10,7 @@ pub enum ServiceId {
     Pathfinding,
     Storage,
     Api,
+    Ai,
     Custom(u16),
 }
 

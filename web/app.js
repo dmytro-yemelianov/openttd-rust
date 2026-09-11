@@ -102,20 +102,95 @@ async function main() {
   }
   requestAnimationFrame(loop);
 
-  // Mouse pan and zoom bound directly to WasmEngine
+  let activeTool = "pan"; // "pan" | "railX" | "railY" | "signal" | "train"
+  let dragDistance = 0;
+
+  // Tool buttons configuration
+  const toolButtons = {
+    toolPan: "pan",
+    toolRailX: "railX",
+    toolRailY: "railY",
+    toolSignal: "signal",
+    toolSpawnTrain: "train",
+  };
+
+  const helpTexts = {
+    pan: "Mode: Pan & Inspect. Click and drag to navigate the map.",
+    railX: "Mode: Build Track ↗ (X). Click on grass or clear tiles to lay diagonal railway track.",
+    railY: "Mode: Build Track ↖ (Y). Click on grass or clear tiles to lay diagonal railway track.",
+    signal: "Mode: Place Signal 🚦. Click on railway tracks to place two-way PBS signals.",
+    train: "Mode: Spawn Train 🚂. Click on a railway track to deploy a locomotive with passenger coaches.",
+  };
+
+  const helpEl = document.getElementById("toolHelpText");
+
+  Object.entries(toolButtons).forEach(([id, tool]) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      activeTool = tool;
+      document.querySelectorAll(".tool-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      if (helpEl) {
+        helpEl.textContent = helpTexts[tool] || "";
+      }
+    });
+  });
+
+  // Mouse pan, zoom and tile interaction bound to WasmEngine
   canvas.addEventListener("mousedown", (e) => {
     isDragging = true;
+    dragDistance = 0;
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
   });
+
   window.addEventListener("mouseup", () => (isDragging = false));
+
   window.addEventListener("mousemove", (e) => {
     if (!isDragging || !engine) return;
     const dx = e.clientX - lastMouseX;
     const dy = e.clientY - lastMouseY;
-    engine.pan(dx, dy);
+    dragDistance += Math.abs(dx) + Math.abs(dy);
+
+    if (activeTool === "pan" || dragDistance > 5) {
+      engine.pan(dx, dy);
+    }
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
+  });
+
+  // Handle tile-targeted click actions (rail construction, signals, trains)
+  canvas.addEventListener("click", (e) => {
+    if (!engine || dragDistance > 5) return;
+    if (activeTool === "pan") return;
+
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const clickX = (e.clientX - rect.left) * scaleX;
+    const clickY = (e.clientY - rect.top) * scaleY;
+
+    const packed = engine.screen_to_tile(clickX, clickY);
+    if (packed === undefined || packed === null) return;
+    const tileX = packed & 0xFFFF;
+    const tileY = (packed >> 16) & 0xFFFF;
+
+    let success = false;
+    if (activeTool === "railX") {
+      success = engine.build_rail(tileX, tileY, 0); // Track::X
+    } else if (activeTool === "railY") {
+      success = engine.build_rail(tileX, tileY, 1); // Track::Y
+    } else if (activeTool === "signal") {
+      success = engine.build_signal(tileX, tileY, 3, false); // PathSignal
+    } else if (activeTool === "train") {
+      success = engine.spawn_train(tileX, tileY);
+    }
+
+    if (success) {
+      updateTelemetry();
+      renderFrame(1.0);
+    }
   });
 
   canvas.addEventListener("wheel", (e) => {

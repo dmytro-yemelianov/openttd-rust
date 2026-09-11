@@ -250,6 +250,35 @@ impl ApiSubsystemDriver {
                     });
                 }
             }
+            Command::AttachWagon {
+                company_id,
+                vehicle_id,
+                wagon_def,
+            } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                if let Some(consist) = ctx.world.train_consists.get_mut(vehicle_id) {
+                    let (last_pos, last_track) = consist
+                        .wagons
+                        .last()
+                        .map(|w| (w.position, w.track))
+                        .unwrap_or_else(|| {
+                            let pos = ctx
+                                .world
+                                .vehicles
+                                .get(vehicle_id)
+                                .map(|v| v.position)
+                                .unwrap_or(transport_types::TileIndex::new(0, 0));
+                            (pos, consist.current_track)
+                        });
+                    consist.wagons.push(transport_world::train::TrainWagon::new(
+                        wagon_def.clone(),
+                        last_pos,
+                        last_track,
+                    ));
+                }
+            }
         }
     }
 

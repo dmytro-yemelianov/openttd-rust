@@ -160,6 +160,83 @@ impl WasmGameSession {
         transport_dashboard::export_json(&self.telemetry, &self.ledger).unwrap_or_default()
     }
 
+    /// Build rail on a tile.
+    /// track_dir: 0 => X, 1 => Y, 2 => Upper, 3 => Lower, 4 => Left, 5 => Right.
+    pub fn build_rail(&mut self, x: u16, y: u16, track_dir: u8) -> bool {
+        let track = match track_dir {
+            0 => transport_types::Track::X,
+            1 => transport_types::Track::Y,
+            2 => transport_types::Track::Upper,
+            3 => transport_types::Track::Lower,
+            4 => transport_types::Track::Left,
+            5 => transport_types::Track::Right,
+            _ => transport_types::Track::X,
+        };
+        let company_id = self.sim.world.current_company_id;
+        let cmd = Command::BuildRail {
+            company_id,
+            tile: TileIndex::new(x, y),
+            track,
+            rail_type: transport_types::RailType::Normal,
+        };
+        self.sim.process_command(cmd).is_success()
+    }
+
+    /// Build a signal on a rail tile.
+    /// signal_type: 1 => OneWay, 2 => TwoWay, 3 => PathSignal, 4 => ComboSignal.
+    pub fn build_signal(&mut self, x: u16, y: u16, signal_type: u8, one_way: bool) -> bool {
+        let signal = match signal_type {
+            1 => transport_types::SignalType::OneWay,
+            2 => transport_types::SignalType::TwoWay,
+            3 => transport_types::SignalType::PathSignal,
+            4 => transport_types::SignalType::ComboSignal,
+            _ => transport_types::SignalType::PathSignal,
+        };
+        let company_id = self.sim.world.current_company_id;
+        let cmd = Command::BuildSignal {
+            company_id,
+            tile: TileIndex::new(x, y),
+            signal,
+            one_way,
+        };
+        self.sim.process_command(cmd).is_success()
+    }
+
+    /// Spawn a train consist (locomotive + passenger coach) on a tile.
+    pub fn spawn_train(&mut self, x: u16, y: u16) -> bool {
+        let company_id = self.sim.world.current_company_id;
+        let order_list_id = match self.sim.world.order_lists.keys().next().copied() {
+            Some(id) => id,
+            None => {
+                let create_res = self.sim.process_command(Command::CreateOrderList {});
+                match create_res {
+                    CommandResult::Success(transport_sim::CommandSuccess::OrderListCreated(id)) => id,
+                    _ => transport_types::OrderListID(1),
+                }
+            }
+        };
+
+        let cmd = Command::PurchaseVehicle {
+            company_id,
+            engine_id: transport_types::EngineID(1),
+            kind: transport_types::enum_::VehicleKind::Train,
+            position: TileIndex::new(x, y),
+            order_list_id,
+        };
+
+        match self.sim.process_command(cmd) {
+            CommandResult::Success(transport_sim::CommandSuccess::VehiclePurchased(vid)) => {
+                let _ = self.sim.process_command(Command::AttachWagon {
+                    company_id,
+                    vehicle_id: vid,
+                    wagon_def: transport_world::train::TrainWagonDef::passenger_coach(),
+                });
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Submit a command serialized as JSON.
     pub fn submit_command_json(&mut self, cmd_json: &str) -> bool {
         if let Ok(cmd) = serde_json::from_str::<Command>(cmd_json) {
@@ -255,5 +332,20 @@ impl WasmEngine {
     /// Submit a command JSON payload for authoritative simulation execution.
     pub fn submit_command_json(&mut self, cmd_json: &str) -> bool {
         self.session.submit_command_json(cmd_json)
+    }
+
+    /// Build rail on a tile (0: X, 1: Y, 2: Upper, 3: Lower, 4: Left, 5: Right).
+    pub fn build_rail(&mut self, x: u16, y: u16, track_dir: u8) -> bool {
+        self.session.build_rail(x, y, track_dir)
+    }
+
+    /// Build a signal on a rail tile (3: PathSignal).
+    pub fn build_signal(&mut self, x: u16, y: u16, signal_type: u8, one_way: bool) -> bool {
+        self.session.build_signal(x, y, signal_type, one_way)
+    }
+
+    /// Spawn a train consist at the given tile coordinates.
+    pub fn spawn_train(&mut self, x: u16, y: u16) -> bool {
+        self.session.spawn_train(x, y)
     }
 }
