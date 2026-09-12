@@ -1250,8 +1250,11 @@ impl Simulator {
                 // Keep packet provenance in step with the aggregate: drop the
                 // same amount of this cargo type from `packets`, oldest packet
                 // first, so `packets` never overstates what the vehicle is
-                // actually carrying.
-                vehicle
+                // actually carrying. The packets removed here are exactly the
+                // cargo being delivered, so their provenance drives the
+                // revenue calculation below -- the same rule every other
+                // unload path uses.
+                let taken_packets = vehicle
                     .packets
                     .take_up_to_by_type(*cargo_type, transfer, || packet_split_id);
                 let company_id = vehicle.company_id;
@@ -1271,7 +1274,15 @@ impl Simulator {
                     g.delivered_since_last_visit = CargoAmount(transfer);
                     station.goods.push(g);
                 }
-                let revenue = Money(transfer as i64 * 10);
+                let revenue = crate::revenue::cargo_delivery_revenue(
+                    &taken_packets,
+                    *cargo_type,
+                    CargoAmount(transfer),
+                    vehicle_position,
+                    self.world.tick,
+                    &self.world.stations,
+                    &self.world.cargo_types,
+                );
                 if let Some(company) = self.world.companies.get_mut(&company_id) {
                     company.money = company.money.saturating_add(revenue);
                 }

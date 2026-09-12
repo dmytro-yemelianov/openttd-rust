@@ -217,15 +217,24 @@ impl Microkernel {
                             // `packets` never overstates what the vehicle is
                             // actually carrying. Allocate the split id a
                             // partially-consumed packet might need before
-                            // touching the vehicle.
+                            // touching the vehicle. The packets this removes
+                            // are exactly the cargo being delivered, so their
+                            // provenance drives the revenue calculation below
+                            // -- the same rule every other unload path uses.
                             let packet_split_id = self.world.next_cargo_packet_id();
-                            if let Some(vehicle) = self.world.vehicles.get_mut(vehicle_id) {
+                            let dest_pos =
+                                self.world.vehicles.get(vehicle_id).map(|v| v.position);
+                            let taken_packets = if let Some(vehicle) =
+                                self.world.vehicles.get_mut(vehicle_id)
+                            {
                                 vehicle.packets.take_up_to_by_type(
                                     *cargo_type,
                                     to_unload.0,
                                     || packet_split_id,
-                                );
-                            }
+                                )
+                            } else {
+                                Vec::new()
+                            };
                             if let Some(station) = self.world.stations.get_mut(station_id) {
                                 if let Some(g) = station
                                     .goods
@@ -240,10 +249,19 @@ impl Microkernel {
                                     station.goods.push(g);
                                 }
                             }
+                            let dest_pos =
+                                dest_pos.unwrap_or(transport_types::TileIndex::new(0, 0));
+                            let revenue = crate::revenue::cargo_delivery_revenue(
+                                &taken_packets,
+                                *cargo_type,
+                                to_unload,
+                                dest_pos,
+                                self.world.tick,
+                                &self.world.stations,
+                                &self.world.cargo_types,
+                            );
                             if let Some(company) = self.world.companies.get_mut(&veh_company) {
-                                company.money = company.money.saturating_add(
-                                    transport_types::Money(to_unload.0 as i64 * 10),
-                                );
+                                company.money = company.money.saturating_add(revenue);
                             }
                             self.event_buffer.push(KernelEvent::CargoTransferred {
                                 vehicle_id: *vehicle_id,

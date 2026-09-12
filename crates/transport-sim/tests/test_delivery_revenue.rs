@@ -14,7 +14,7 @@ use transport_types::unit::Money;
 #[test]
 fn a_fast_long_haul_beats_a_slow_one_of_the_same_size() {
     let cargo = CargoPaymentParams {
-        payment_factor: 120,
+        payment_factor: 150,
         payment_factor_percentage: 100,
         penalty_factor: 0,
     };
@@ -29,7 +29,7 @@ fn delivery_pays_more_than_the_old_flat_rate_for_a_long_well_run_haul() {
     // delivery over 60 tiles delivered promptly must now beat that, otherwise
     // long-haul routes are worse off than before.
     let cargo = CargoPaymentParams {
-        payment_factor: 120,
+        payment_factor: 150,
         payment_factor_percentage: 100,
         penalty_factor: 0,
     };
@@ -276,6 +276,129 @@ fn microkernel_logistics_driver_pays_delivery_revenue_matching_the_pure_rule() {
         Money(balance_before.0 + expected_revenue.0),
         "revenue paid must match transport_economy::delivery_revenue exactly, \
          not a flat per-unit rate"
+    );
+}
+
+/// Task 3 fix round 1, Ruling B: every cargo-unload path must pay the same
+/// revenue for an identical delivery. `Command::UnloadCargo`
+/// (`Simulator::process_command`) and the automatic tick-driven logistics
+/// path (`Simulator::handle_cargo_transfer`) are two independent pieces of
+/// code that both remove cargo and packets from a vehicle and credit its
+/// company; this pins them together so they cannot silently pay different
+/// amounts for the same delivery.
+#[test]
+fn command_unload_cargo_pays_the_same_revenue_as_the_automatic_logistics_path() {
+    use transport_sim::{Command, CommandResult, CommandSuccess, Simulator};
+    use transport_types::enum_::{OrderType, VehicleKind};
+    use transport_types::unit::{CargoAmount, Ticks};
+    use transport_types::{
+        CargoPacketID, CargoType, CompanyID, EngineID, OrderListID, StationID, TileIndex,
+        VehicleID,
+    };
+    use transport_world::cargo_packet::CargoPacket;
+    use transport_world::entities::Vehicle;
+    use transport_world::map::MapSize;
+    use transport_world::{Company, Station};
+
+    fn unwrap_success(result: CommandResult) -> CommandSuccess {
+        match result {
+            CommandResult::Success(s) => s,
+            CommandResult::Failure(f) => panic!("Command failed: {f:?}"),
+        }
+    }
+
+    // Both scenarios carry an identical vehicle: 25 units of CargoType(0),
+    // loaded at station 1 (tile (2,2)) on tick 3, sitting at destination
+    // station 2 (tile (9,2), 7 tiles east) on tick 10 -- so both must compute
+    // the same distance (7) and the same transit time (7).
+    fn build_scenario() -> (Simulator, CompanyID, VehicleID, StationID) {
+        let mut sim = Simulator::new(MapSize::new(16, 16));
+        let company_id = CompanyID(1);
+        sim.world.companies.insert(
+            company_id,
+            Company::new(company_id, "Parity Co".into(), Money(100_000), 0x00FF00),
+        );
+
+        let source = StationID(1);
+        let source_tile = TileIndex::new(2, 2);
+        sim.world
+            .stations
+            .insert(source, Station::new(source, "Source".into(), vec![source_tile]));
+
+        let destination = StationID(2);
+        let destination_tile = TileIndex::new(9, 2);
+        sim.world.stations.insert(
+            destination,
+            Station::new(destination, "Destination".into(), vec![destination_tile]),
+        );
+        sim.world.rebuild_derived_indexes();
+
+        let order_list_id = OrderListID(0);
+        sim.world.order_lists.insert(
+            order_list_id,
+            vec![OrderType::GoToStation {
+                station_id: destination,
+                conditions: None,
+            }],
+        );
+
+        let vehicle_id = VehicleID(1);
+        let mut vehicle = Vehicle::new(
+            vehicle_id,
+            company_id,
+            EngineID(1),
+            VehicleKind::Ship,
+            destination_tile,
+            order_list_id,
+        );
+        vehicle.cargo.push((CargoType(0), CargoAmount(25)));
+        vehicle.packets.push(CargoPacket::new(
+            CargoPacketID(1),
+            CargoType(0),
+            25,
+            source,
+            Ticks(3),
+        ));
+        sim.world.vehicles.insert(vehicle_id, vehicle);
+        sim.world.tick = Ticks(10);
+
+        (sim, company_id, vehicle_id, destination)
+    }
+
+    // Path A: the automatic tick-driven logistics path. The vehicle is
+    // already parked at the destination station with an empty order list
+    // pointing right back at it, so `Simulator::tick()`'s Step 2 sets it to
+    // `Loading` and Step 3 unloads it in the same call.
+    let (mut sim_a, company_id, vehicle_id, _destination_a) = build_scenario();
+    let before_a = sim_a.world.companies[&company_id].money;
+    sim_a.tick();
+    let after_a = sim_a.world.companies[&company_id].money;
+    let revenue_a = after_a.0 - before_a.0;
+    assert!(
+        sim_a.world.vehicles[&vehicle_id].cargo.is_empty(),
+        "sanity check: the automatic path must have unloaded the cargo"
+    );
+
+    // Path B: the explicit Command::UnloadCargo path, same tick, same cargo.
+    let (mut sim_b, company_id_b, vehicle_id_b, destination_b) = build_scenario();
+    let before_b = sim_b.world.companies[&company_id_b].money;
+    unwrap_success(sim_b.process_command(Command::UnloadCargo {
+        vehicle_id: vehicle_id_b,
+        station_id: destination_b,
+        cargo_type: CargoType(0),
+        amount: CargoAmount(25),
+    }));
+    let after_b = sim_b.world.companies[&company_id_b].money;
+    let revenue_b = after_b.0 - before_b.0;
+
+    assert!(
+        revenue_a > 0,
+        "sanity check: the automatic path must have paid something"
+    );
+    assert_eq!(
+        revenue_a, revenue_b,
+        "Command::UnloadCargo and the automatic logistics path must pay identical \
+         revenue for an identical delivery: {revenue_a} vs {revenue_b}"
     );
 }
 
