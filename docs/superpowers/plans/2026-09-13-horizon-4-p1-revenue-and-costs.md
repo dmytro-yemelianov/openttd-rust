@@ -95,10 +95,14 @@ pub use payment::{delivery_revenue, CargoPaymentParams};
 //! from here so the economy can be retuned without touching logic.
 
 /// Divisor applied to raw revenue products to bring them into money units.
-pub const REVENUE_SCALE_DIVISOR: i64 = 10_000;
+///
+/// Calibrated so a 40 unit, 60 tile, promptly delivered haul pays 468 - ahead
+/// of the 400 the old flat `count * 10` stub paid, which is the floor the
+/// integration test in Task 3 asserts.
+pub const REVENUE_SCALE_DIVISOR: i64 = 1_000;
 
 /// Payment factor used when a cargo definition leaves `payment_factor` at 0.
-pub const DEFAULT_PAYMENT_FACTOR: u16 = 120;
+pub const DEFAULT_PAYMENT_FACTOR: u16 = 150;
 
 /// Payment percentage used when a cargo definition leaves
 /// `payment_factor_percentage` at 0.
@@ -136,7 +140,7 @@ mod tests {
 
     fn params() -> CargoPaymentParams {
         CargoPaymentParams {
-            payment_factor: 120,
+            payment_factor: 150,
             payment_factor_percentage: 100,
             penalty_factor: 0,
         }
@@ -427,10 +431,23 @@ Create `crates/transport-sim/src/cargo.rs` containing only:
 pub use transport_world::cargo_packet::{CargoPacket, CargoPacketError, CargoPacketQueue};
 ```
 
-- [ ] **Step 3: Run the workspace build to verify only expected breakage**
+- [ ] **Step 3: Drop the superseded import so the workspace still builds**
+
+Deleting `compute_cargo_payment` breaks its only consumer,
+`crates/transport-sim/tests/test_cargo_conservation.rs:2`. Global Constraints require
+every task to end green, so fix it here rather than leaving it for Task 3. Change line
+2 to drop the import:
+
+```rust
+    CargoPacket, CargoPacketQueue, Command, CommandResult, CommandSuccess,
+```
+
+and delete any test in that file that calls `compute_cargo_payment` - its behaviour is
+now covered by the `transport-economy` payment tests from Task 1. Keep every
+conservation test.
 
 Run: `cargo check --workspace --locked`
-Expected: FAIL only where `compute_cargo_payment` was imported - `crates/transport-sim/tests/test_cargo_conservation.rs:2`. Leave that failing; Task 3 fixes it.
+Expected: clean.
 
 - [ ] **Step 4: Write the failing provenance test**
 
@@ -630,7 +647,11 @@ Append to `crates/transport-sim/tests/test_cargo_provenance.rs`:
 
 ```rust
 #[test]
-fn loading_records_source_station_and_tick_then_unloading_clears_both() {
+fn loading_a_vehicle_records_its_source_station_and_tick() {
+    use transport_types::enum_::{VehicleKind, VehicleState};
+    use transport_types::{EngineID, OrderListID};
+    use transport_world::entities::Vehicle;
+
     let mut sim = Simulator::new(MapSize::new(32, 32));
     let company_id = CompanyID(1);
     sim.world.companies.insert(
@@ -639,28 +660,51 @@ fn loading_records_source_station_and_tick_then_unloading_clears_both() {
     );
 
     let origin = StationID(1);
-    let mut station = Station::new(origin, "Origin".into(), vec![TileIndex::new(4, 4)]);
+    let origin_tile = TileIndex::new(4, 4);
+    let mut station = Station::new(origin, "Origin".into(), vec![origin_tile]);
     station.add_waiting_cargo(CargoType(0), CargoAmount(20));
     sim.world.stations.insert(origin, station);
+
+    // Place a vehicle already in Loading state on the station tile, so the
+    // logistics driver picks cargo up on the very next tick. No orders or
+    // pathfinding are involved: this test is about provenance, not movement.
+    let vehicle_id = VehicleID(1);
+    let mut vehicle = Vehicle::new(
+        vehicle_id,
+        company_id,
+        EngineID(1),
+        VehicleKind::RoadVehicle,
+        origin_tile,
+        OrderListID(0),
+    );
+    vehicle.state = VehicleState::Loading;
+    sim.world.vehicles.insert(vehicle_id, vehicle);
     sim.world.rebuild_derived_indexes();
 
-    // Drive enough ticks for a loading vehicle at the origin to pick cargo up.
-    // (Set-up mirrors tests/test_station_goods.rs.)
-    for _ in 0..5 {
-        sim.tick();
-    }
+    sim.tick();
 
-    for vehicle in sim.world.vehicles.values() {
-        // Whatever a vehicle is carrying, its packets must agree with the
-        // aggregate - that is the invariant this task establishes.
-        assert_eq!(vehicle.packets.totals(), {
-            let mut c = vehicle.cargo.clone();
-            c.sort_by_key(|(t, _)| t.0);
-            c
-        });
-    }
+    let vehicle = &sim.world.vehicles[&vehicle_id];
+    assert!(
+        !vehicle.cargo.is_empty(),
+        "the driver must have loaded cargo for this test to mean anything"
+    );
+
+    // The packets must account for exactly the cargo the vehicle holds...
+    let mut aggregate = vehicle.cargo.clone();
+    aggregate.sort_by_key(|(t, _)| t.0);
+    assert_eq!(vehicle.packets.totals(), aggregate);
+
+    // ...and must carry the provenance the aggregate cannot.
+    let packet = vehicle.packets.iter().next().expect("a packet was loaded");
+    assert_eq!(packet.source_station, origin);
+    assert_eq!(packet.loaded_at_tick, sim.world.tick);
 }
 ```
+
+If `VehicleState` or `Vehicle::new` differs from the above, read
+`crates/transport-world/src/entities.rs:32` and match it. If the driver does not load on
+the first tick, tick up to five times and assert after the loop - but the
+`!vehicle.cargo.is_empty()` guard must stay, so the test cannot pass vacuously.
 
 - [ ] **Step 12: Run the tests**
 
@@ -670,7 +714,7 @@ Expected: PASS, 2 tests.
 - [ ] **Step 13: Run the full gates**
 
 Run: `cargo clippy --workspace --locked --all-targets -- -D warnings && cargo test --workspace --locked`
-Expected: clippy clean. `test_cargo_conservation.rs` still fails to compile on the `compute_cargo_payment` import; that is Task 3's first step and is the only permitted failure leaving this task.
+Expected: clippy clean, all tests pass. No failures may leave this task.
 
 - [ ] **Step 14: Commit**
 
@@ -693,15 +737,12 @@ git commit -m "refactor(cargo): move packet model to transport-world and give ve
 - Consumes: `transport_economy::{delivery_revenue, CargoPaymentParams}` from Task 1; `Vehicle.packets` from Task 2.
 - Produces: delivery revenue staged as `KernelIntent::CreditRevenue` computed from real distance and transit time.
 
-- [ ] **Step 1: Remove the superseded import and its assertions**
+- [ ] **Step 1: Confirm Task 2 left the workspace green**
 
-In `crates/transport-sim/tests/test_cargo_conservation.rs`, change line 2 to drop `compute_cargo_payment`:
-
-```rust
-    CargoPacket, CargoPacketQueue, Command, CommandResult, CommandSuccess,
-```
-
-Delete any test in that file that calls `compute_cargo_payment`; its behaviour is now covered by `crates/transport-economy/src/payment.rs` tests and `crates/transport-economy/tests/test_payment_properties.rs`. Keep every conservation test.
+Run: `cargo test --workspace --locked`
+Expected: PASS. Task 2 already removed the `compute_cargo_payment` import from
+`crates/transport-sim/tests/test_cargo_conservation.rs`. If anything still references
+that function, remove the reference now before continuing.
 
 - [ ] **Step 2: Add the dependency**
 
@@ -958,9 +999,10 @@ mod tests {
 
     #[test]
     fn age_surcharge_is_capped() {
-        let old = running_cost(VehicleKind::Train, Money(100), 100);
+        // The cap (1000 permille) is reached at 250 periods: 250 * 4 = 1000.
+        let capped = running_cost(VehicleKind::Train, Money(100), 250);
         let ancient = running_cost(VehicleKind::Train, Money(100), 100_000);
-        assert_eq!(old, ancient);
+        assert_eq!(capped, ancient);
     }
 
     #[test]
