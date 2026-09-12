@@ -9,12 +9,14 @@ pub mod cargo;
 pub mod drivers;
 pub mod kernel;
 pub mod oracle;
+pub mod revenue;
 pub mod solvers;
 
 pub use cargo::*;
 pub use drivers::*;
 pub use kernel::*;
 pub use oracle::*;
+pub use revenue::{cargo_delivery_revenue, manhattan_distance};
 pub use solvers::*;
 
 use serde::{Deserialize, Serialize};
@@ -2827,18 +2829,18 @@ impl Simulator {
             // call sites set it directly without a matching packet (tests
             // that pre-seed a vehicle's hold, older command handlers), so
             // trusting `packets` alone here would silently drop cargo nobody
-            // ever packet-tracked. `packets` is drained in the same pass
-            // purely to clear stale provenance before the vehicle's next
-            // load; Task 3 threads real per-packet provenance through
-            // delivery when it adds distance/time-based revenue.
+            // ever packet-tracked. `packets` is drained in the same pass and
+            // its real per-packet provenance (source station, load tick)
+            // drives the revenue calculation below.
             let mut unloaded = Vec::new();
+            let mut drained_packets = Vec::new();
             if let Some(vehicle) = self.world.vehicles.get_mut(&vehicle_id) {
                 for (cargo_type, amount) in vehicle.cargo.drain(..) {
                     if amount.0 > 0 {
                         unloaded.push((cargo_type, amount));
                     }
                 }
-                vehicle.packets.drain();
+                drained_packets = vehicle.packets.drain();
             }
             for (cargo_type, amount) in unloaded {
                 if let Some(station) = self.world.stations.get_mut(&station_id) {
@@ -2879,8 +2881,21 @@ impl Simulator {
                     }
                 }
 
-                // Revenue: 10 per cargo unit delivered
-                let revenue = Money(amount.0 as i64 * 10);
+                // Revenue depends on how far this cargo came and how long it
+                // took: computed per packet from the vehicle's real
+                // provenance, with a floor-rate fallback for any units that
+                // arrived without a matching packet. Uses the same rule as
+                // `LogisticsDriver` so an identical delivery always pays an
+                // identical amount.
+                let revenue = crate::revenue::cargo_delivery_revenue(
+                    &drained_packets,
+                    cargo_type,
+                    amount,
+                    pos,
+                    self.world.tick,
+                    &self.world.stations,
+                    &self.world.cargo_types,
+                );
                 if let Some(company) = self.world.companies.get_mut(&company_id) {
                     company.money = company.money.saturating_add(revenue);
                 }
@@ -3589,9 +3604,23 @@ mod tests {
             "All 30 units must be delivered at Dock B"
         );
 
-        // Company must have received 30 * 10 = $300 revenue
+        // Company must receive real distance/time-based delivery revenue,
+        // not the old flat `30 * 10 = $300` stub. The ship covered the 4
+        // tiles between Dock A (2,2) and Dock B (6,2) in 4 ticks (loaded on
+        // tick 0, delivered on tick 4; 1 tile per tick in this model), so
+        // both distance and transit time are 4.
+        let expected_revenue = transport_economy::delivery_revenue(
+            30,
+            4,
+            4,
+            transport_economy::CargoPaymentParams {
+                payment_factor: 0,
+                payment_factor_percentage: 0,
+                penalty_factor: 0,
+            },
+        );
         let final_balance = sim.world.companies.get(&company_id).unwrap().money;
-        assert_eq!(final_balance.0, balance_after_ship.0 + 300);
+        assert_eq!(final_balance.0, balance_after_ship.0 + expected_revenue.0);
 
         // Cargo Conservation Invariant: total cargo units never created or destroyed
         let waiting_total: u32 = sim

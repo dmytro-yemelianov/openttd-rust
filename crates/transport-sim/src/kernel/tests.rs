@@ -220,3 +220,130 @@ fn test_microkernel_movement_and_logistics_slice() {
         "Company must earn delivery revenue on cargo delivery"
     );
 }
+
+/// `KernelIntent::TransferCargo` is a second mutation path for
+/// `vehicle.cargo`, separate from the tick-driven `LogisticsDriver` covered
+/// above -- it is how `Command::LoadCargo`/`Command::UnloadCargo` reach the
+/// `Microkernel` (via `transport-api`'s `CommandDriver`, which stages exactly
+/// this intent). Unlike the `Simulator::process_command` handling of those
+/// same commands, this commit path did not maintain `vehicle.packets`
+/// alongside `vehicle.cargo`, so the invariant documented on `Vehicle::packets`
+/// (`packets` accounts for exactly the cargo in `cargo`) did not hold here.
+/// This test guards the fix: loading must create a matching packet, and
+/// unloading must remove the same amount from `packets`, oldest packet
+/// first.
+#[test]
+fn kernel_transfer_cargo_keeps_packets_in_step_with_cargo() {
+    let mut kernel = Microkernel::new(MapSize::new(16, 16));
+    let company_id = CompanyID(1);
+    kernel.world.companies.insert(
+        company_id,
+        Company::new(company_id, "Kernel Freight".into(), Money(100_000), 0x00FF00),
+    );
+
+    let station_id = StationID(1);
+    let mut station = Station::new(station_id, "Harbor".into(), vec![TileIndex::new(3, 3)]);
+    station.company_id = Some(company_id);
+    let mut goods = GoodsEntry::new(CargoType(0));
+    goods.amount = CargoAmount(100);
+    station.goods.push(goods);
+    kernel.world.stations.insert(station_id, station);
+
+    let vehicle_id = VehicleID(1);
+    let vehicle = Vehicle::new(
+        vehicle_id,
+        company_id,
+        EngineID(1),
+        VehicleKind::Ship,
+        TileIndex::new(3, 3),
+        OrderListID(0),
+    );
+    kernel.world.vehicles.insert(vehicle_id, vehicle);
+
+    /// Stages a `TransferCargo` load on tick 0 and a partial unload on tick 1,
+    /// exactly as `transport-api`'s `CommandDriver` would in response to
+    /// `Command::LoadCargo`/`Command::UnloadCargo`.
+    struct CargoCommandDriver {
+        vehicle_id: VehicleID,
+        station_id: StationID,
+    }
+    impl SubsystemDriver for CargoCommandDriver {
+        fn id(&self) -> ServiceId {
+            ServiceId::Custom(42)
+        }
+        fn priority(&self) -> ServicePriority {
+            ServicePriority::NORMAL
+        }
+        fn execute_phase(
+            &mut self,
+            phase: Phase,
+            ctx: &mut KernelContext,
+        ) -> Result<(), DriverError> {
+            if phase != Phase::Drivers {
+                return Ok(());
+            }
+            if ctx.tick.0 == 0 {
+                ctx.stage_intent(
+                    CapabilityToken::System,
+                    KernelIntent::TransferCargo {
+                        vehicle_id: self.vehicle_id,
+                        station_id: self.station_id,
+                        cargo_type: CargoType(0),
+                        amount: CargoAmount(50),
+                        is_load: true,
+                    },
+                );
+            } else if ctx.tick.0 == 1 {
+                ctx.stage_intent(
+                    CapabilityToken::System,
+                    KernelIntent::TransferCargo {
+                        vehicle_id: self.vehicle_id,
+                        station_id: self.station_id,
+                        cargo_type: CargoType(0),
+                        amount: CargoAmount(20),
+                        is_load: false,
+                    },
+                );
+            }
+            Ok(())
+        }
+    }
+
+    kernel.register_driver(CargoCommandDriver {
+        vehicle_id,
+        station_id,
+    });
+
+    // Tick 0: load 50 units through the TransferCargo intent.
+    kernel.tick().expect("microkernel tick failed");
+    let vehicle = kernel.world.vehicles.get(&vehicle_id).unwrap();
+    let loaded: u32 = vehicle.cargo.iter().map(|(_, a)| a.0).sum();
+    assert_eq!(loaded, 50, "TransferCargo load must have loaded cargo");
+    let mut cargo_after_load = vehicle.cargo.clone();
+    cargo_after_load.sort_by_key(|(t, _)| t.0);
+    assert_eq!(
+        vehicle.packets.totals(),
+        cargo_after_load,
+        "Kernel TransferCargo load must create a matching packet, not just update the aggregate"
+    );
+    let packet_units_after_load = vehicle.packets.total_count();
+
+    // Tick 1: partially unload 20 of the 50 units through the same intent path.
+    kernel.tick().expect("microkernel tick failed");
+    let vehicle = kernel.world.vehicles.get(&vehicle_id).unwrap();
+    let remaining: u32 = vehicle.cargo.iter().map(|(_, a)| a.0).sum();
+    assert_eq!(remaining, 30, "sanity check: 50 - 20 == 30 in cargo");
+    let mut cargo_after_unload = vehicle.cargo.clone();
+    cargo_after_unload.sort_by_key(|(t, _)| t.0);
+    assert_eq!(
+        vehicle.packets.totals(),
+        cargo_after_unload,
+        "Kernel TransferCargo unload must remove the same amount from packets as it \
+         removes from cargo, not leave stale packets behind"
+    );
+    let packet_units_after_unload = vehicle.packets.total_count();
+    assert!(
+        packet_units_after_unload < packet_units_after_load,
+        "packets must shrink on unload: {packet_units_after_unload} was not less than {packet_units_after_load}"
+    );
+}

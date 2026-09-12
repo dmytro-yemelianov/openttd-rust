@@ -2,8 +2,9 @@ use crate::kernel::context::KernelContext;
 use crate::kernel::driver::{DriverError, SubsystemDriver};
 use crate::kernel::intent::KernelIntent;
 use crate::kernel::phase::Phase;
+use crate::revenue::cargo_delivery_revenue;
 use transport_types::enum_::VehicleState;
-use transport_types::{CapabilityToken, CargoAmount, Money, ServiceId, ServicePriority};
+use transport_types::{CapabilityToken, CargoAmount, ServiceId, ServicePriority};
 use transport_world::definitions::GoodsEntry;
 
 /// Subsystem driver responsible for station cargo loading, unloading, and capacity limits.
@@ -60,13 +61,14 @@ impl SubsystemDriver for LogisticsDriver {
             // next load; Task 3 threads real per-packet provenance through
             // delivery when it adds distance/time-based revenue.
             let mut unloaded = Vec::new();
+            let mut drained_packets = Vec::new();
             if let Some(vehicle) = ctx.world.vehicles.get_mut(&vehicle_id) {
                 for (cargo_type, amount) in vehicle.cargo.drain(..) {
                     if amount.0 > 0 {
                         unloaded.push((cargo_type, amount));
                     }
                 }
-                vehicle.packets.drain();
+                drained_packets = vehicle.packets.drain();
             }
 
             for (cargo_type, amount) in unloaded {
@@ -83,8 +85,19 @@ impl SubsystemDriver for LogisticsDriver {
                         station.goods.push(g);
                     }
                 }
-                // Stage revenue intent via Capability token
-                let revenue = Money(amount.0 as i64 * 10);
+                // Revenue depends on how far this cargo came and how long it
+                // took: computed per packet from the vehicle's real
+                // provenance, with a floor-rate fallback for any units that
+                // arrived without a matching packet.
+                let revenue = cargo_delivery_revenue(
+                    &drained_packets,
+                    cargo_type,
+                    amount,
+                    pos,
+                    ctx.tick,
+                    &ctx.world.stations,
+                    &ctx.world.cargo_types,
+                );
                 ctx.stage_intent(
                     CapabilityToken::Company(company_id),
                     KernelIntent::CreditRevenue {

@@ -5,10 +5,15 @@
 
 /// Divisor applied to raw revenue products to bring them into money units.
 ///
-/// Calibrated so a 40 unit, 60 tile, promptly delivered haul pays 468 - ahead
-/// of the 400 the old flat `count * 10` stub paid, which is the floor the
-/// integration test in Task 3 asserts.
-pub const REVENUE_SCALE_DIVISOR: i64 = 1_000;
+/// Task 3's integration test drives a 40 unit, 60 tile, promptly (45 tick)
+/// delivered haul with an explicit `payment_factor` of 120 (not the Task 1
+/// default of 150) and asserts it beats the 400 the old flat `count * 10`
+/// stub paid for the same delivery. At 1_000 that haul pays only 374 -
+/// below the floor - because 120 is lower than the default this divisor was
+/// originally calibrated against. Retuned to 900 so the same haul pays 416.
+/// A cargo left at every Task-1 default (payment_factor 150) pays
+/// correspondingly more (520 for that same haul) rather than less.
+pub const REVENUE_SCALE_DIVISOR: i64 = 900;
 
 /// Payment factor used when a cargo definition leaves `payment_factor` at 0.
 pub const DEFAULT_PAYMENT_FACTOR: u16 = 150;
