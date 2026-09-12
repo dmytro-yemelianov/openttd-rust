@@ -401,7 +401,7 @@ Revenue needs distance and transit time. The live path has neither: `Vehicle.car
 
 **Interfaces:**
 - Consumes: nothing from Task 1.
-- Produces: `transport_world::cargo_packet::{CargoPacket, CargoPacketQueue, CargoPacketError}`, re-exported unchanged as `transport_sim::{CargoPacket, CargoPacketQueue}`; `Vehicle.packets: CargoPacketQueue`; `Vehicle::packet_totals() -> Vec<(CargoType, CargoAmount)>`.
+- Produces: `transport_world::cargo_packet::{CargoPacket, CargoPacketQueue, CargoPacketError}`, re-exported unchanged as `transport_sim::{CargoPacket, CargoPacketQueue}`; `Vehicle.packets: CargoPacketQueue`; `CargoPacketQueue::totals() -> Vec<(CargoType, CargoAmount)>` and `CargoPacketQueue::drain() -> Vec<CargoPacket>`. Callers write `vehicle.packets.totals()`; there is deliberately no `Vehicle::packet_totals()` wrapper, which would be an unused delegator.
 
 - [ ] **Step 1: Move the packet model into `transport-world`**
 
