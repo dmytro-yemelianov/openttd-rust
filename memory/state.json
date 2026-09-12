@@ -2,13 +2,19 @@
   "project": "openttd-rust",
   "active_phase": null,
   "active_task": null,
-  "updated_at": "2026-09-11",
+  "updated_at": "2026-09-13",
   "baseline": {
     "crates_count": 13,
     "cargo_check": "clean (0 errors, 0 warnings)",
-    "cargo_test": "120 passed, 0 failures, 100% pass rate",
+    "cargo_clippy": "clean (--workspace --locked --all-targets -- -D warnings)",
+    "cargo_test": "173 passed, 0 failures, 100% pass rate",
+    "cargo_fmt": "dirty (pre-existing, not enforced by CI)",
+    "lean_lake_build": "clean (19 jobs, Transport + 16 Transport.* modules)",
     "graph_indexed": true,
-    "graph_persisted": ".codebase-memory/graph.db.zst"
+    "graph_persisted": ".codebase-memory/graph.db.zst",
+    "graph_nodes": 3223,
+    "graph_edges": 15441,
+    "graph_indexed_at": "2026-09-13"
   },
   "tasks": {
     "task_00_oracle": {
@@ -16,14 +22,19 @@
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [],
-      "target_crates": ["tools", "assets"]
+      "target_crates": [
+        "tools",
+        "assets"
+      ]
     },
     "task_01_commands": {
       "name": "Commands and observable failures",
       "card": "memory/tasks/01_commands.md",
       "status": "completed",
       "blocked_reason": null,
-      "prerequisites": ["task_00_oracle"],
+      "prerequisites": [
+        "task_00_oracle"
+      ],
       "target_crates": [
         "transport-sim",
         "transport-api"
@@ -247,6 +258,112 @@
       "target_crates": [
         "lean"
       ]
+    },
+    "task_h2_rail_network": {
+      "name": "Rail networks, PBS signaling, train physics and rail commands (Horizon 2)",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_07_formal_proofs"
+      ],
+      "target_crates": [
+        "transport-types",
+        "transport-world",
+        "transport-sim"
+      ]
+    },
+    "task_h2_rail_render": {
+      "name": "Rail track and signal sprite rendering with tile dispatcher",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h2_rail_network"
+      ],
+      "target_crates": [
+        "transport-world-render"
+      ]
+    },
+    "task_h2_web_ai": {
+      "name": "Rail scene rendering in wasm, interactive web builder, terminal demo, autonomous AI competitor",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h2_rail_render"
+      ],
+      "target_crates": [
+        "transport-wasm",
+        "transport-cli",
+        "transport-sim"
+      ]
+    },
+    "task_h2_industry": {
+      "name": "Towns, industries and resource supply chains with formal proofs",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h2_web_ai"
+      ],
+      "target_crates": [
+        "transport-world",
+        "transport-sim"
+      ]
+    },
+    "task_h3_road": {
+      "name": "Road topology (RoadBits), bus/truck consists, road stops and deterministic road A*",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h2_industry"
+      ],
+      "target_crates": [
+        "transport-types",
+        "transport-world",
+        "transport-sim"
+      ]
+    },
+    "task_h3_bridge_tunnel": {
+      "name": "Bridge spans, ramps, tunnel portals with clearance and slope validation",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h3_road"
+      ],
+      "target_crates": [
+        "transport-types",
+        "transport-world",
+        "transport-sim"
+      ]
+    },
+    "task_h3_aviation": {
+      "name": "Airport classes (small/city/metro), runway layouts and aircraft purchase",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h3_bridge_tunnel"
+      ],
+      "target_crates": [
+        "transport-types",
+        "transport-world",
+        "transport-sim"
+      ]
+    },
+    "task_h3_render_tiles": {
+      "name": "Road, airport, bridge/tunnel and industry tile renderers plus web build tools",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h3_aviation"
+      ],
+      "target_crates": [
+        "transport-world-render",
+        "transport-wasm"
+      ]
     }
-  }
+  },
+  "known_gaps": [
+    "lean/src/*.lean top-level modules (TileIndex, CargoConservation, IDValidity, OrderListSharing, Pathfinding, PersonLocation, VehicleOrder, Main) are NOT imported by Transport.lean, so `lake build` and CI never compile them; lean/src/TileIndex.lean still contains 2 `sorry`s. The proven replacements live in Transport.lean and lean/src/Transport/*.",
+    "`cargo fmt --all --check` reports pre-existing diffs (e.g. crates/transport-api/examples/terminal_sim.rs); CI does not run fmt.",
+    "wasm-pack is not installed locally; web/pkg is rebuilt via wasm-bindgen.",
+    "PLAN.md phases 0-6 and specs/003 repair sequence are fully consumed; no written plan exists past Horizon 3."
+  ]
 }

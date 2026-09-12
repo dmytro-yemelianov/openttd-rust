@@ -1,11 +1,11 @@
 {
     "schema_version": 2,
-    "commit": "b49ad24925acb32b155485b0dde479b6c3bc4f54",
-    "indexed_at": "2026-09-10T21:19:52Z",
+    "commit": "05b5903b6e88cf3b7d4b448bae41176fd9d096cf",
+    "indexed_at": "2026-09-12T21:37:32Z",
     "project": "Users-dmytro-github-openttd-rust",
-    "nodes": 1104,
-    "edges": 3250,
-    "original_size": 5308416,
-    "compressed_size": 760749,
-    "compression_level": 3
+    "nodes": 3223,
+    "edges": 15441,
+    "original_size": 8454144,
+    "compressed_size": 1916780,
+    "compression_level": 9
 }
