@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use transport_types::enum_::{SignalType, TileKind};
-use transport_types::{CompanyID, RailType, SignalState, StationID, TileIndex, Track, TrackBits};
+use transport_types::{
+    CompanyID, RailType, RoadBits, RoadStopType, RoadTileInfo, RoadType, SignalState, StationID,
+    TileIndex, Track, TrackBits,
+};
 
 /// Errors that can occur during Map construction and validation
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
@@ -270,6 +273,20 @@ impl Map {
         self.get(tile).and_then(|t| {
             if matches!(t.base.kind, TileKind::Station) {
                 Some(StationID(t.extension.data))
+            } else if matches!(t.base.kind, TileKind::Airport) {
+                let info = transport_types::AirportTileInfo::decode(t.extension.data);
+                info.station_id
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Get decoded airport tile information at coordinate if tile is an airport
+    pub fn get_airport_info(&self, tile: TileIndex) -> Option<transport_types::AirportTileInfo> {
+        self.get(tile).and_then(|t| {
+            if matches!(t.base.kind, TileKind::Airport) {
+                Some(transport_types::AirportTileInfo::decode(t.extension.data))
             } else {
                 None
             }
@@ -357,11 +374,30 @@ impl Map {
         ]
     }
 
-    /// Get rail tile information if the tile is a railway tile.
+    /// Get rail tile information if the tile is a railway tile or rail bridge/tunnel.
     pub fn get_rail_info(&self, tile: TileIndex) -> Option<RailTileInfo> {
         self.get(tile).and_then(|t| {
             if matches!(t.base.kind, TileKind::Rail) {
                 Some(RailTileInfo::decode(t.extension.data))
+            } else if matches!(t.base.kind, TileKind::TunnelBridge) {
+                let tb = transport_types::TunnelBridgeTileInfo::decode(t.extension.data);
+                if tb.transport_mode == transport_types::TransportMode::Rail {
+                    let mut tracks = TrackBits::EMPTY;
+                    match tb.axis {
+                        transport_types::BridgeAxis::AxisX => tracks.insert(Track::X),
+                        transport_types::BridgeAxis::AxisY => tracks.insert(Track::Y),
+                    }
+                    Some(RailTileInfo {
+                        tracks,
+                        rail_type: RailType::Normal,
+                        reserved_tracks: TrackBits::EMPTY,
+                        signal: transport_types::SignalType::None,
+                        signal_state: transport_types::SignalState::Green,
+                        signal_one_way: false,
+                    })
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -507,6 +543,136 @@ impl Map {
             }
         }
     }
+
+    /// Get road tile information if the tile is a road tile or road bridge/tunnel.
+    pub fn get_road_info(&self, tile: TileIndex) -> Option<RoadTileInfo> {
+        self.get(tile).and_then(|t| {
+            if matches!(t.base.kind, TileKind::Road) {
+                Some(RoadTileInfo::decode(t.extension.data))
+            } else if matches!(t.base.kind, TileKind::TunnelBridge) {
+                let tb = transport_types::TunnelBridgeTileInfo::decode(t.extension.data);
+                if tb.transport_mode == transport_types::TransportMode::Road {
+                    let road_bits = match tb.axis {
+                        transport_types::BridgeAxis::AxisX => RoadBits::X,
+                        transport_types::BridgeAxis::AxisY => RoadBits::Y,
+                    };
+                    let road_type = match tb.bridge_type {
+                        transport_types::BridgeType::Wooden => RoadType::Standard,
+                        transport_types::BridgeType::SteelGirder => RoadType::Paved,
+                        _ => RoadType::Highway,
+                    };
+                    Some(RoadTileInfo {
+                        road_bits,
+                        road_type,
+                        stop_type: transport_types::RoadStopType::None,
+                        station_id: None,
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Get active road bits on a road tile.
+    pub fn get_road_bits(&self, tile: TileIndex) -> Option<RoadBits> {
+        self.get_road_info(tile).map(|info| info.road_bits)
+    }
+
+    /// Build road bits on a tile, creating a road or merging into existing road.
+    pub fn build_road(
+        &mut self,
+        tile: TileIndex,
+        bits: RoadBits,
+        road_type: RoadType,
+        owner: Option<CompanyID>,
+    ) -> Result<(), &'static str> {
+        let t = self.get_mut(tile).ok_or("Tile index out of bounds")?;
+        match t.base.kind {
+            TileKind::Clear | TileKind::Grass => {
+                let info = RoadTileInfo {
+                    road_bits: bits,
+                    road_type,
+                    stop_type: RoadStopType::None,
+                    station_id: None,
+                };
+                t.base.kind = TileKind::Road;
+                t.base.owner = owner;
+                t.extension.data = info.encode();
+                Ok(())
+            }
+            TileKind::Road => {
+                if t.base.owner != owner && owner.is_some() && t.base.owner.is_some() {
+                    return Err("Tile owned by another company");
+                }
+                let mut info = RoadTileInfo::decode(t.extension.data);
+                info.road_bits = info.road_bits.union(bits);
+                if (road_type as u8) > (info.road_type as u8) {
+                    info.road_type = road_type;
+                }
+                t.extension.data = info.encode();
+                Ok(())
+            }
+            _ => Err("Cannot build road on this terrain type"),
+        }
+    }
+
+    /// Remove road bits from a road tile.
+    pub fn remove_road(&mut self, tile: TileIndex, bits: RoadBits) -> Result<(), &'static str> {
+        let t = self.get_mut(tile).ok_or("Tile index out of bounds")?;
+        if !matches!(t.base.kind, TileKind::Road) {
+            return Err("Tile is not a road tile");
+        }
+        let mut info = RoadTileInfo::decode(t.extension.data);
+        info.road_bits = info.road_bits.difference(bits);
+
+        if info.road_bits.is_empty() {
+            t.base.kind = TileKind::Clear;
+            t.base.owner = None;
+            t.extension.data = 0;
+        } else {
+            t.extension.data = info.encode();
+        }
+        Ok(())
+    }
+
+    /// Build a road stop (BusStop or TruckBay) on a road tile.
+    pub fn build_road_stop(
+        &mut self,
+        tile: TileIndex,
+        stop_type: RoadStopType,
+        station_id: StationID,
+        owner: Option<CompanyID>,
+    ) -> Result<(), &'static str> {
+        let t = self.get_mut(tile).ok_or("Tile index out of bounds")?;
+        match t.base.kind {
+            TileKind::Road => {
+                let mut info = RoadTileInfo::decode(t.extension.data);
+                info.stop_type = stop_type;
+                info.station_id = Some(station_id);
+                if owner.is_some() {
+                    t.base.owner = owner;
+                }
+                t.extension.data = info.encode();
+                Ok(())
+            }
+            TileKind::Clear | TileKind::Grass => {
+                let info = RoadTileInfo {
+                    road_bits: RoadBits::X,
+                    road_type: RoadType::Standard,
+                    stop_type,
+                    station_id: Some(station_id),
+                };
+                t.base.kind = TileKind::Road;
+                t.base.owner = owner;
+                t.extension.data = info.encode();
+                Ok(())
+            }
+            _ => Err("Cannot build road stop on this terrain type"),
+        }
+    }
 }
 
 impl fmt::Display for Map {
@@ -631,5 +797,42 @@ mod tests {
         assert_eq!(base_size, 16);
         assert_eq!(ext_size, 4);
         assert_eq!(tile_size, 20);
+    }
+
+    #[test]
+    fn test_map_road_construction_and_stops() {
+        let mut map = Map::new(MapSize::new(10, 10));
+        let tile = TileIndex::new(3, 4);
+
+        assert_eq!(map.get_road_info(tile), None);
+
+        // Build straight X road
+        assert!(map.build_road(tile, RoadBits::X, RoadType::Standard, None).is_ok());
+        let info = map.get_road_info(tile).expect("road tile expected");
+        assert_eq!(info.road_bits, RoadBits::X);
+        assert_eq!(info.road_type, RoadType::Standard);
+
+        // Merge Y road into X road -> Crossroads
+        assert!(map.build_road(tile, RoadBits::Y, RoadType::Paved, None).is_ok());
+        let info2 = map.get_road_info(tile).unwrap();
+        assert_eq!(info2.road_bits, RoadBits::CROSSROADS);
+        assert_eq!(info2.road_type, RoadType::Paved);
+
+        // Build BusStop on this tile
+        let station_id = StationID(5);
+        assert!(map.build_road_stop(tile, RoadStopType::BusStop, station_id, None).is_ok());
+        let info3 = map.get_road_info(tile).unwrap();
+        assert_eq!(info3.stop_type, RoadStopType::BusStop);
+        assert_eq!(info3.station_id, Some(station_id));
+
+        // Remove X bits
+        assert!(map.remove_road(tile, RoadBits::X).is_ok());
+        let info4 = map.get_road_info(tile).unwrap();
+        assert_eq!(info4.road_bits, RoadBits::Y);
+
+        // Remove remaining Y bits -> should clear tile back to Clear
+        assert!(map.remove_road(tile, RoadBits::Y).is_ok());
+        assert_eq!(map.get_road_info(tile), None);
+        assert_eq!(map.get(tile).unwrap().base.kind, TileKind::Clear);
     }
 }

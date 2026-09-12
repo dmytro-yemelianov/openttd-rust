@@ -11,6 +11,9 @@ import Transport.WorldRender
 import Transport.Tools
 import Transport.Scenario
 import Transport.Dashboard
+import Transport.RoadTopology
+import Transport.BridgeTunnel
+import Transport.Aviation
 
 namespace Transport
 

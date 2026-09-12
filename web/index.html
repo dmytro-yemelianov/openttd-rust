@@ -182,7 +182,7 @@
 
     <div class="sidebar">
       <div class="card">
-        <h2>Rail & Infrastructure Tools</h2>
+        <h2>Rail &amp; Infrastructure Tools</h2>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
           <button id="toolPan" class="tool-btn active">🔍 Pan View</button>
           <button id="toolRailX" class="tool-btn">↗ Track X</button>
@@ -194,6 +194,46 @@
         </div>
         <div style="font-size: 0.75rem; color: var(--text-dim); margin-top: 8px;" id="toolHelpText">
           Mode: Pan &amp; Inspect. Click and drag to navigate the map.
+        </div>
+      </div>
+
+      <div class="card" id="roadTools">
+        <h2>Road &amp; Vehicle Tools</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+          <button id="toolRoadX" class="tool-btn">↗ Road X</button>
+          <button id="toolRoadY" class="tool-btn">↖ Road Y</button>
+          <button id="toolCrossroad" class="tool-btn">┼ Crossroad</button>
+          <button id="toolBusStop" class="tool-btn">🚏 Bus Stop</button>
+          <button id="toolTruckBay" class="tool-btn">📦 Truck Bay</button>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+          <button id="toolSpawnBus" class="tool-btn" style="background: #2563eb; color: white;">🚌 Spawn Bus</button>
+          <button id="toolSpawnTruck" class="tool-btn" style="background: #d97706; color: white;">🚚 Spawn Truck</button>
+        </div>
+      </div>
+
+      <div class="card" id="bridgeTunnelTools">
+        <h2>Bridges &amp; Tunnels</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+          <button id="toolBridgeRail" class="tool-btn">🌉 Rail Bridge</button>
+          <button id="toolBridgeRoad" class="tool-btn">🌉 Road Bridge</button>
+          <button id="toolTunnelRail" class="tool-btn">🕳️ Rail Tunnel</button>
+          <button id="toolTunnelRoad" class="tool-btn">🕳️ Road Tunnel</button>
+        </div>
+      </div>
+
+      <div class="card" id="aviationTools">
+        <h2>Airports &amp; Aviation</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+          <button id="toolAirportSmall" class="tool-btn">🛫 Airfield (4x3)</button>
+          <button id="toolAirportCity" class="tool-btn">✈️ City (6x6)</button>
+          <button id="toolAirportMetro" class="tool-btn">🏢 Metro (8x6)</button>
+          <button id="toolHeliport" class="tool-btn">🚁 Heliport (1x1)</button>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 8px;">
+          <button id="toolSpawnPropeller" class="tool-btn" style="background: #0284c7; color: white;">🛩️ Prop</button>
+          <button id="toolSpawnJetliner" class="tool-btn" style="background: #7c3aed; color: white;">✈️ Jet</button>
+          <button id="toolSpawnHelicopter" class="tool-btn" style="background: #059669; color: white;">🚁 Heli</button>
         </div>
       </div>
 

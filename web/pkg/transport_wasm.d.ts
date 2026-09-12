@@ -12,6 +12,14 @@ export class WasmEngine {
      */
     build_rail(x: number, y: number, track_dir: number): boolean;
     /**
+     * Build road network on a tile (1: NW, 2: SW, 4: SE, 8: NE; e.g. 5 for X, 10 for Y, 15 for Crossroads).
+     */
+    build_road(x: number, y: number, road_bits: number): boolean;
+    /**
+     * Build a road stop on a tile (1: BusStop, 2: TruckBay).
+     */
+    build_road_stop(x: number, y: number, stop_type: number): boolean;
+    /**
      * Build a signal on a rail tile (3: PathSignal).
      */
     build_signal(x: number, y: number, signal_type: number, one_way: boolean): boolean;
@@ -60,9 +68,17 @@ export class WasmEngine {
      */
     screen_to_tile(sx: number, sy: number): number | undefined;
     /**
+     * Spawn a passenger bus at tile coordinates.
+     */
+    spawn_bus(x: number, y: number): boolean;
+    /**
      * Spawn a train consist at the given tile coordinates.
      */
     spawn_train(x: number, y: number): boolean;
+    /**
+     * Spawn a freight cargo truck at tile coordinates.
+     */
+    spawn_truck(x: number, y: number): boolean;
     /**
      * Submit a command JSON payload for authoritative simulation execution.
      */
@@ -107,6 +123,10 @@ export interface InitOutput {
     readonly wasmengine_build_rail: (a: number, b: number, c: number, d: number) => number;
     readonly wasmengine_build_signal: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly wasmengine_spawn_train: (a: number, b: number, c: number) => number;
+    readonly wasmengine_build_road: (a: number, b: number, c: number, d: number) => number;
+    readonly wasmengine_build_road_stop: (a: number, b: number, c: number, d: number) => number;
+    readonly wasmengine_spawn_bus: (a: number, b: number, c: number) => number;
+    readonly wasmengine_spawn_truck: (a: number, b: number, c: number) => number;
     readonly wasmengine_get_industry_count: (a: number) => number;
     readonly wasmengine_get_industry_info_json: (a: number, b: number) => [number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;

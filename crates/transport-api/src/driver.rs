@@ -1,7 +1,11 @@
 use std::sync::Arc;
 use transport_sim::kernel::{DriverError, KernelContext, Phase, SubsystemDriver};
 use transport_sim::Command;
-use transport_types::{CapabilityToken, CompanyID, ServiceId, ServicePriority};
+use transport_types::enum_::VehicleState;
+use transport_types::{
+    CapabilityToken, CompanyID, OrderListID, ServiceId, ServicePriority, StationID, TileIndex,
+    VehicleID,
+};
 use transport_world::definitions::Station;
 use transport_world::entities::{Company, Vehicle};
 
@@ -278,6 +282,438 @@ impl ApiSubsystemDriver {
                         last_track,
                     ));
                 }
+            }
+            Command::BuildRoad {
+                company_id,
+                tile,
+                road_bits,
+                road_type,
+            } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                let _ = ctx
+                    .world
+                    .map
+                    .build_road(*tile, *road_bits, *road_type, Some(*company_id));
+            }
+            Command::RemoveRoad {
+                company_id,
+                tile,
+                road_bits,
+            } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                let _ = ctx.world.map.remove_road(*tile, *road_bits);
+            }
+            Command::BuildRoadStop {
+                company_id,
+                tile,
+                stop_type,
+            } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                let mut existing_station_id = None;
+                for (&sid, station) in &ctx.world.stations {
+                    if station.company_id == Some(*company_id) {
+                        for s_tile in &station.tiles {
+                            let dx = (s_tile.x as i32 - tile.x as i32).abs();
+                            let dy = (s_tile.y as i32 - tile.y as i32).abs();
+                            if dx <= 2 && dy <= 2 {
+                                existing_station_id = Some(sid);
+                                break;
+                            }
+                        }
+                    }
+                    if existing_station_id.is_some() {
+                        break;
+                    }
+                }
+                let station_id = match existing_station_id {
+                    Some(sid) => sid,
+                    None => {
+                        let max_id = ctx.world.stations.keys().map(|id| id.0).max();
+                        let next_val = match max_id {
+                            None => 0,
+                            Some(v) => v.saturating_add(1),
+                        };
+                        let sid = transport_types::StationID(next_val);
+                        let mut station = transport_world::Station::new(
+                            sid,
+                            format!("Road Stop #{}", sid.0),
+                            vec![*tile],
+                        );
+                        station.company_id = Some(*company_id);
+                        ctx.world.stations.insert(sid, station);
+                        sid
+                    }
+                };
+                let _ = ctx
+                    .world
+                    .map
+                    .build_road_stop(*tile, *stop_type, station_id, Some(*company_id));
+                ctx.world.tile_to_station.insert(*tile, station_id);
+            }
+            Command::BuildBridge {
+                company_id,
+                start_tile,
+                end_tile,
+                transport_mode,
+                bridge_type,
+            } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                if !ctx.world.map.size().is_valid_index(*start_tile)
+                    || !ctx.world.map.size().is_valid_index(*end_tile)
+                {
+                    return;
+                }
+                let start_h_raw = ctx.world.map.get(*start_tile).unwrap().base.height;
+                let end_h_raw = ctx.world.map.get(*end_tile).unwrap().base.height;
+                if start_h_raw != end_h_raw {
+                    return;
+                }
+                let start_h = start_h_raw.clamp(0, 127) as u8;
+                let max_id = ctx.world.bridges.keys().map(|id| id.0).max();
+                let next_val = match max_id {
+                    None => 0,
+                    Some(v) => v.saturating_add(1),
+                };
+                let bridge_id = transport_types::BridgeID(next_val);
+                if let Ok(span) = transport_world::BridgeSpan::new(
+                    bridge_id,
+                    *company_id,
+                    *transport_mode,
+                    *bridge_type,
+                    *start_tile,
+                    *end_tile,
+                    start_h,
+                ) {
+                    let all_tiles = span.all_tiles();
+                    for t in &all_tiles {
+                        let piece = if *t == span.start_tile {
+                            transport_types::BridgePiece::RampStart
+                        } else if *t == span.end_tile {
+                            transport_types::BridgePiece::RampEnd
+                        } else {
+                            transport_types::BridgePiece::Middle
+                        };
+                        let info = transport_types::TunnelBridgeTileInfo::new_bridge(
+                            *transport_mode,
+                            span.axis,
+                            piece,
+                            *bridge_type,
+                            Some(bridge_id),
+                            start_h,
+                        );
+                        if let Some(tile_mut) = ctx.world.map.get_mut(*t) {
+                            tile_mut.base.kind = transport_types::enum_::TileKind::TunnelBridge;
+                            tile_mut.extension.data = info.encode();
+                        }
+                        ctx.world.tile_to_bridge.insert(*t, bridge_id);
+                    }
+                    ctx.world.bridges.insert(bridge_id, span);
+                }
+            }
+            Command::RemoveBridge { company_id, tile } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                if let Some(bridge_id) = ctx.world.tile_to_bridge.get(tile).copied() {
+                    if let Some(span) = ctx.world.bridges.remove(&bridge_id) {
+                        for t in span.all_tiles() {
+                            ctx.world.tile_to_bridge.remove(&t);
+                            if let Some(tile_mut) = ctx.world.map.get_mut(t) {
+                                if tile_mut.base.height == 0 {
+                                    tile_mut.base.kind = transport_types::enum_::TileKind::Water;
+                                } else {
+                                    tile_mut.base.kind = transport_types::enum_::TileKind::Clear;
+                                }
+                                tile_mut.extension.data = 0;
+                            }
+                        }
+                    }
+                }
+            }
+            Command::BuildTunnel {
+                company_id,
+                start_tile,
+                end_tile,
+                transport_mode,
+            } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                if !ctx.world.map.size().is_valid_index(*start_tile) {
+                    return;
+                }
+                let start_h_raw = ctx.world.map.get(*start_tile).unwrap().base.height;
+                let start_h = start_h_raw.clamp(0, 127) as u8;
+                let target_end = match end_tile {
+                    Some(et) => *et,
+                    None => {
+                        let dirs = [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)];
+                        let mut found = None;
+                        for (dx, dy) in dirs {
+                            let mut cur_x = start_tile.x as i32 + dx;
+                            let mut cur_y = start_tile.y as i32 + dy;
+                            let mut step = 0;
+                            while cur_x >= 0
+                                && cur_y >= 0
+                                && (cur_x as u16) < ctx.world.map.size().width
+                                && (cur_y as u16) < ctx.world.map.size().height
+                                && step < 32
+                            {
+                                step += 1;
+                                let cand_tile = transport_types::TileIndex::new(cur_x as u16, cur_y as u16);
+                                if let Some(ct_val) = ctx.world.map.get(cand_tile) {
+                                    if step >= 2 && ct_val.base.height == start_h_raw {
+                                        found = Some(cand_tile);
+                                        break;
+                                    }
+                                    if ct_val.base.height < start_h_raw {
+                                        break;
+                                    }
+                                }
+                                cur_x += dx;
+                                cur_y += dy;
+                            }
+                            if found.is_some() {
+                                break;
+                            }
+                        }
+                        match found {
+                            Some(t) => t,
+                            None => return,
+                        }
+                    }
+                };
+                let max_id = ctx.world.tunnels.keys().map(|id| id.0).max();
+                let next_val = match max_id {
+                    None => 0,
+                    Some(v) => v.saturating_add(1),
+                };
+                let tunnel_id = transport_types::TunnelID(next_val);
+                if let Ok(tunnel) = transport_world::Tunnel::new(
+                    tunnel_id,
+                    *company_id,
+                    *transport_mode,
+                    *start_tile,
+                    target_end,
+                    start_h,
+                ) {
+                    let all_tiles = tunnel.all_tiles();
+                    for t in &all_tiles {
+                        let info = if *t == tunnel.start_portal {
+                            transport_types::TunnelBridgeTileInfo::new_tunnel(
+                                *transport_mode,
+                                tunnel.axis,
+                                transport_types::TunnelPortal::Entrance,
+                                Some(tunnel_id),
+                                start_h,
+                            )
+                        } else if *t == tunnel.end_portal {
+                            transport_types::TunnelBridgeTileInfo::new_tunnel(
+                                *transport_mode,
+                                tunnel.axis,
+                                transport_types::TunnelPortal::Exit,
+                                Some(tunnel_id),
+                                start_h,
+                            )
+                        } else {
+                            transport_types::TunnelBridgeTileInfo {
+                                is_tunnel: true,
+                                transport_mode: *transport_mode,
+                                axis: tunnel.axis,
+                                piece: transport_types::TunnelBridgePiece::Bridge(
+                                    transport_types::BridgePiece::Middle,
+                                ),
+                                bridge_type: transport_types::BridgeType::Wooden,
+                                span_id: Some(tunnel_id.0),
+                                height: start_h,
+                            }
+                        };
+                        if let Some(tile_mut) = ctx.world.map.get_mut(*t) {
+                            tile_mut.base.kind = transport_types::enum_::TileKind::TunnelBridge;
+                            tile_mut.extension.data = info.encode();
+                        }
+                        ctx.world.tile_to_tunnel.insert(*t, tunnel_id);
+                    }
+                    ctx.world.tunnels.insert(tunnel_id, tunnel);
+                }
+            }
+            Command::RemoveTunnel { company_id, tile } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                if let Some(tunnel_id) = ctx.world.tile_to_tunnel.get(tile).copied() {
+                    if let Some(tunnel) = ctx.world.tunnels.remove(&tunnel_id) {
+                        for t in tunnel.all_tiles() {
+                            ctx.world.tile_to_tunnel.remove(&t);
+                            if let Some(tile_mut) = ctx.world.map.get_mut(t) {
+                                tile_mut.base.kind = transport_types::enum_::TileKind::Clear;
+                                tile_mut.extension.data = 0;
+                            }
+                        }
+                    }
+                }
+            }
+            Command::BuildAirport {
+                company_id,
+                top_left,
+                airport_type,
+            } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                let (width, height) = airport_type.dimensions();
+                for dy in 0..height {
+                    for dx in 0..width {
+                        let t = TileIndex::new(top_left.x + dx, top_left.y + dy);
+                        if !ctx.world.map.size().is_valid_index(t) {
+                            return;
+                        }
+                    }
+                }
+                let max_id = ctx.world.airports.keys().map(|id| id.0).max();
+                let next_apt = match max_id {
+                    None => 0,
+                    Some(v) => v.saturating_add(1),
+                };
+                let airport_id = transport_types::AirportID(next_apt);
+
+                let max_st = ctx.world.stations.keys().map(|id| id.0).max();
+                let next_st = match max_st {
+                    None => 0,
+                    Some(v) => v.saturating_add(1),
+                };
+                let station_id = StationID(next_st);
+
+                let airport = transport_world::Airport::new(
+                    airport_id,
+                    station_id,
+                    Some(*company_id),
+                    *airport_type,
+                    *top_left,
+                );
+
+                let station = Station::new(
+                    station_id,
+                    format!("{airport_type:?} Airport"),
+                    airport.tiles.clone(),
+                );
+
+                for t in &airport.tiles {
+                    if let Some(info) = airport.tile_info_at(*t) {
+                        if let Some(tile_mut) = ctx.world.map.get_mut(*t) {
+                            tile_mut.base.kind = transport_types::enum_::TileKind::Airport;
+                            tile_mut.base.owner = Some(*company_id);
+                            tile_mut.extension.data = info.encode();
+                        }
+                    }
+                    ctx.world.tile_to_station.insert(*t, station_id);
+                    ctx.world.tile_to_airport.insert(*t, airport_id);
+                }
+
+                ctx.world.stations.insert(station_id, station);
+                ctx.world.airports.insert(airport_id, airport);
+            }
+            Command::DemolishAirport { company_id, airport_id } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                if let Some(airport) = ctx.world.airports.remove(airport_id) {
+                    for t in &airport.tiles {
+                        ctx.world.tile_to_airport.remove(t);
+                        ctx.world.tile_to_station.remove(t);
+                        if let Some(tile_mut) = ctx.world.map.get_mut(*t) {
+                            tile_mut.base.kind = transport_types::enum_::TileKind::Clear;
+                            tile_mut.base.owner = None;
+                            tile_mut.extension.data = 0;
+                        }
+                    }
+                    ctx.world.stations.remove(&airport.station_id);
+                }
+            }
+            Command::PurchaseAircraft {
+                company_id,
+                airport_id,
+                aircraft_type,
+            } => {
+                if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                let (gate_idx, spawn_pos) = match ctx.world.airports.get(airport_id) {
+                    Some(a) => {
+                        if !aircraft_type.can_land_at(a.airport_type) {
+                            return;
+                        }
+                        match a.find_available_gate() {
+                            Some(idx) => (idx, a.gate_tile(idx).unwrap_or(a.top_left)),
+                            None => return,
+                        }
+                    }
+                    None => return,
+                };
+
+                let max_vid = ctx.world.vehicles.keys().map(|id| id.0).max();
+                let next_vid = match max_vid {
+                    None => 0,
+                    Some(v) => v.saturating_add(1),
+                };
+                let vehicle_id = VehicleID(next_vid);
+
+                let max_oid = ctx.world.order_lists.keys().map(|id| id.0).max();
+                let next_oid = match max_oid {
+                    None => 0,
+                    Some(v) => v.saturating_add(1),
+                };
+                let order_list_id = OrderListID(next_oid);
+
+                let def = match aircraft_type {
+                    transport_types::AircraftType::SmallPropeller => {
+                        transport_world::AircraftDef::default_propeller()
+                    }
+                    transport_types::AircraftType::PassengerJetliner => {
+                        transport_world::AircraftDef::default_jetliner()
+                    }
+                    transport_types::AircraftType::Helicopter => {
+                        transport_world::AircraftDef::default_helicopter()
+                    }
+                };
+
+                if let Some(airport_mut) = ctx.world.airports.get_mut(airport_id) {
+                    airport_mut.reserve_gate(gate_idx, vehicle_id);
+                }
+
+                let mut consist = transport_world::AircraftConsist::new(vehicle_id, def.clone());
+                consist.origin_airport = Some(*airport_id);
+                consist.assigned_gate = Some(gate_idx as u8);
+                consist.flight_state = transport_types::AircraftFlightState::ParkedAtGate {
+                    gate_idx: gate_idx as u8,
+                };
+
+                let vehicle = Vehicle {
+                    id: vehicle_id,
+                    company_id: *company_id,
+                    engine_id: def.engine_id,
+                    kind: transport_types::enum_::VehicleKind::Aircraft,
+                    position: spawn_pos,
+                    velocity: 0,
+                    sub_tile_position: (8, 8),
+                    current_order: None,
+                    state: VehicleState::Idle,
+                    cargo: Vec::new(),
+                    orders: order_list_id,
+                    next_waypoint: None,
+                };
+
+                ctx.world.order_lists.insert(order_list_id, Vec::new());
+                ctx.world.vehicles.insert(vehicle_id, vehicle);
+                ctx.world.aircraft.insert(vehicle_id, consist);
             }
         }
     }

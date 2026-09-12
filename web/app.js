@@ -102,8 +102,11 @@ async function main() {
   }
   requestAnimationFrame(loop);
 
-  let activeTool = "pan"; // "pan" | "railX" | "railY" | "signal" | "train"
+  let activeTool = "pan"; // "pan" | "railX" | "railY" | "signal" | "train" | "roadX" | "roadY" | "crossroad" | "busStop" | "truckBay" | "bus" | "truck"
   let dragDistance = 0;
+
+  let bridgeStartTile = null;
+  let tunnelStartTile = null;
 
   // Tool buttons configuration
   const toolButtons = {
@@ -112,6 +115,24 @@ async function main() {
     toolRailY: "railY",
     toolSignal: "signal",
     toolSpawnTrain: "train",
+    toolRoadX: "roadX",
+    toolRoadY: "roadY",
+    toolCrossroad: "crossroad",
+    toolBusStop: "busStop",
+    toolTruckBay: "truckBay",
+    toolSpawnBus: "bus",
+    toolSpawnTruck: "truck",
+    toolBridgeRail: "bridgeRail",
+    toolBridgeRoad: "bridgeRoad",
+    toolTunnelRail: "tunnelRail",
+    toolTunnelRoad: "tunnelRoad",
+    toolAirportSmall: "airportSmall",
+    toolAirportCity: "airportCity",
+    toolAirportMetro: "airportMetro",
+    toolHeliport: "heliport",
+    toolSpawnPropeller: "propeller",
+    toolSpawnJetliner: "jetliner",
+    toolSpawnHelicopter: "helicopter",
   };
 
   const helpTexts = {
@@ -120,6 +141,24 @@ async function main() {
     railY: "Mode: Build Track ↖ (Y). Click on grass or clear tiles to lay diagonal railway track.",
     signal: "Mode: Place Signal 🚦. Click on railway tracks to place two-way PBS signals.",
     train: "Mode: Spawn Train 🚂. Click on a railway track to deploy a locomotive with passenger coaches.",
+    roadX: "Mode: Build Road ↗ (NW-SE). Click on tiles to construct diagonal asphalt road.",
+    roadY: "Mode: Build Road ↖ (NE-SW). Click on tiles to construct diagonal asphalt road.",
+    crossroad: "Mode: Build Crossroads ┼. Click on tiles to construct a 4-way intersection.",
+    busStop: "Mode: Build Bus Stop 🚏. Click on road tiles to build a passenger stop.",
+    truckBay: "Mode: Build Truck Bay 📦. Click on road tiles to build a freight loading bay.",
+    bus: "Mode: Spawn Bus 🚌. Click on a road tile to deploy a passenger bus.",
+    truck: "Mode: Spawn Truck 🚚. Click on a road tile to deploy a freight cargo truck.",
+    bridgeRail: "Mode: Build Rail Bridge 🌉. Click start ramp tile, then click end ramp tile across water/valley.",
+    bridgeRoad: "Mode: Build Road Bridge 🌉. Click start ramp tile, then click end ramp tile across water/valley.",
+    tunnelRail: "Mode: Build Rail Tunnel 🕳️. Click entrance hillside portal, then click exit hillside portal (or double-click to auto-bore).",
+    tunnelRoad: "Mode: Build Road Tunnel 🕳️. Click entrance hillside portal, then click exit hillside portal (or double-click to auto-bore).",
+    airportSmall: "Mode: Build Small Airfield 🛫 (4x3). Click top-left tile to construct grass runway, taxiway, and terminal.",
+    airportCity: "Mode: Build City Airport ✈️ (6x6). Click top-left tile to construct paved runway, twin gates, and passenger terminal.",
+    airportMetro: "Mode: Build Metropolitan Airport 🏢 (8x6). Click top-left tile to construct dual runways and heavy international terminal.",
+    heliport: "Mode: Build Heliport 🚁 (1x1). Click tile to construct a dedicated VTOL pad.",
+    propeller: "Mode: Purchase Small Propeller 🛩️. Click on an airport to spawn a regional aircraft at a gate.",
+    jetliner: "Mode: Purchase Jetliner ✈️. Click on City/Metro airport with long runway to spawn a jetliner.",
+    helicopter: "Mode: Purchase Helicopter 🚁. Click on any airport or heliport to spawn a VTOL aircraft.",
   };
 
   const helpEl = document.getElementById("toolHelpText");
@@ -129,6 +168,8 @@ async function main() {
     if (!btn) return;
     btn.addEventListener("click", () => {
       activeTool = tool;
+      bridgeStartTile = null;
+      tunnelStartTile = null;
       document.querySelectorAll(".tool-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       if (helpEl) {
@@ -160,7 +201,7 @@ async function main() {
     lastMouseY = e.clientY;
   });
 
-  // Handle tile-targeted click actions (rail construction, signals, trains)
+  // Handle tile-targeted click actions (rail construction, signals, trains, roads, vehicles)
   canvas.addEventListener("click", (e) => {
     if (!engine || dragDistance > 5) return;
     if (activeTool === "pan") return;
@@ -185,6 +226,69 @@ async function main() {
       success = engine.build_signal(tileX, tileY, 3, false); // PathSignal
     } else if (activeTool === "train") {
       success = engine.spawn_train(tileX, tileY);
+    } else if (activeTool === "roadX") {
+      success = engine.build_road(tileX, tileY, 5); // NW | SE
+    } else if (activeTool === "roadY") {
+      success = engine.build_road(tileX, tileY, 10); // NE | SW
+    } else if (activeTool === "crossroad") {
+      success = engine.build_road(tileX, tileY, 15); // ALL
+    } else if (activeTool === "busStop") {
+      success = engine.build_road_stop(tileX, tileY, 1); // BusStop
+    } else if (activeTool === "truckBay") {
+      success = engine.build_road_stop(tileX, tileY, 2); // TruckBay
+    } else if (activeTool === "bus") {
+      success = engine.spawn_bus(tileX, tileY);
+    } else if (activeTool === "truck") {
+      success = engine.spawn_truck(tileX, tileY);
+    } else if (activeTool === "bridgeRail" || activeTool === "bridgeRoad") {
+      if (!bridgeStartTile) {
+        bridgeStartTile = { x: tileX, y: tileY };
+        if (helpEl) {
+          helpEl.textContent = `Bridge ramp set at (${tileX}, ${tileY}). Click target ramp tile to complete span.`;
+        }
+        return;
+      } else {
+        const mode = activeTool === "bridgeRail" ? 0 : 1;
+        success = engine.build_bridge(bridgeStartTile.x, bridgeStartTile.y, tileX, tileY, mode, 1);
+        bridgeStartTile = null;
+        if (helpEl) {
+          helpEl.textContent = helpTexts[activeTool];
+        }
+      }
+    } else if (activeTool === "tunnelRail" || activeTool === "tunnelRoad") {
+      if (!tunnelStartTile) {
+        tunnelStartTile = { x: tileX, y: tileY };
+        if (helpEl) {
+          helpEl.textContent = `Tunnel portal set at (${tileX}, ${tileY}). Click opposite portal or click same tile to auto-bore.`;
+        }
+        return;
+      } else {
+        const mode = activeTool === "tunnelRail" ? 0 : 1;
+        const endX = (tunnelStartTile.x === tileX && tunnelStartTile.y === tileY) ? 0xFFFF : tileX;
+        const endY = (tunnelStartTile.x === tileX && tunnelStartTile.y === tileY) ? 0xFFFF : tileY;
+        success = engine.build_tunnel(tunnelStartTile.x, tunnelStartTile.y, endX, endY, mode);
+        tunnelStartTile = null;
+        if (helpEl) {
+          helpEl.textContent = helpTexts[activeTool];
+        }
+      }
+    } else if (activeTool === "airportSmall") {
+      success = engine.build_airport(tileX, tileY, 0);
+    } else if (activeTool === "airportCity") {
+      success = engine.build_airport(tileX, tileY, 1);
+    } else if (activeTool === "airportMetro") {
+      success = engine.build_airport(tileX, tileY, 2);
+    } else if (activeTool === "heliport") {
+      success = engine.build_airport(tileX, tileY, 3);
+    } else if (activeTool === "propeller") {
+      const vid = engine.purchase_aircraft_at(tileX, tileY, 0);
+      success = vid > 0;
+    } else if (activeTool === "jetliner") {
+      const vid = engine.purchase_aircraft_at(tileX, tileY, 1);
+      success = vid > 0;
+    } else if (activeTool === "helicopter") {
+      const vid = engine.purchase_aircraft_at(tileX, tileY, 2);
+      success = vid > 0;
     }
 
     if (success) {

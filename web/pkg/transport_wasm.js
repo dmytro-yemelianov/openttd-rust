@@ -26,6 +26,28 @@ export class WasmEngine {
         return ret !== 0;
     }
     /**
+     * Build road network on a tile (1: NW, 2: SW, 4: SE, 8: NE; e.g. 5 for X, 10 for Y, 15 for Crossroads).
+     * @param {number} x
+     * @param {number} y
+     * @param {number} road_bits
+     * @returns {boolean}
+     */
+    build_road(x, y, road_bits) {
+        const ret = wasm.wasmengine_build_road(this.__wbg_ptr, x, y, road_bits);
+        return ret !== 0;
+    }
+    /**
+     * Build a road stop on a tile (1: BusStop, 2: TruckBay).
+     * @param {number} x
+     * @param {number} y
+     * @param {number} stop_type
+     * @returns {boolean}
+     */
+    build_road_stop(x, y, stop_type) {
+        const ret = wasm.wasmengine_build_road_stop(this.__wbg_ptr, x, y, stop_type);
+        return ret !== 0;
+    }
+    /**
      * Build a signal on a rail tile (3: PathSignal).
      * @param {number} x
      * @param {number} y
@@ -142,6 +164,16 @@ export class WasmEngine {
         return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
     }
     /**
+     * Spawn a passenger bus at tile coordinates.
+     * @param {number} x
+     * @param {number} y
+     * @returns {boolean}
+     */
+    spawn_bus(x, y) {
+        const ret = wasm.wasmengine_spawn_bus(this.__wbg_ptr, x, y);
+        return ret !== 0;
+    }
+    /**
      * Spawn a train consist at the given tile coordinates.
      * @param {number} x
      * @param {number} y
@@ -149,6 +181,16 @@ export class WasmEngine {
      */
     spawn_train(x, y) {
         const ret = wasm.wasmengine_spawn_train(this.__wbg_ptr, x, y);
+        return ret !== 0;
+    }
+    /**
+     * Spawn a freight cargo truck at tile coordinates.
+     * @param {number} x
+     * @param {number} y
+     * @returns {boolean}
+     */
+    spawn_truck(x, y) {
+        const ret = wasm.wasmengine_spawn_truck(this.__wbg_ptr, x, y);
         return ret !== 0;
     }
     /**

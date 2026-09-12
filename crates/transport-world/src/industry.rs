@@ -173,3 +173,66 @@ impl Industry {
         }
     }
 }
+
+/// Bit-packed information stored in `TileExtension.data` for `TileKind::Industry`.
+///
+/// Bit layout (32 bits):
+/// - bits 0..3: `industry_type` (4 bits: 0..15)
+/// - bits 4..5: `sub_tile_x` (2 bits: 0..3)
+/// - bits 6..7: `sub_tile_y` (2 bits: 0..3)
+/// - bits 8..23: `industry_id + 1` (16 bits, 0 = None)
+/// - bits 24..31: reserved (8 bits)
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct IndustryTileInfo {
+    pub industry_type: IndustryType,
+    pub sub_tile_x: u8,
+    pub sub_tile_y: u8,
+    pub industry_id: Option<IndustryID>,
+}
+
+impl IndustryTileInfo {
+    pub fn new(
+        industry_type: IndustryType,
+        sub_tile_x: u8,
+        sub_tile_y: u8,
+        industry_id: Option<IndustryID>,
+    ) -> Self {
+        Self {
+            industry_type,
+            sub_tile_x: sub_tile_x & 0x03,
+            sub_tile_y: sub_tile_y & 0x03,
+            industry_id,
+        }
+    }
+
+    pub fn encode(&self) -> u32 {
+        let mut data = (self.industry_type.to_u8() as u32) & 0x0F;
+        data |= ((self.sub_tile_x as u32) & 0x03) << 4;
+        data |= ((self.sub_tile_y as u32) & 0x03) << 6;
+        if let Some(id) = self.industry_id {
+            let id_num = (id.0 + 1) & 0xFFFF;
+            data |= id_num << 8;
+        }
+        data
+    }
+
+    pub fn decode(data: u32) -> Self {
+        let type_num = (data & 0x0F) as u8;
+        let industry_type = IndustryType::from_u8(type_num).unwrap_or(IndustryType::CoalMine);
+        let sub_tile_x = ((data >> 4) & 0x03) as u8;
+        let sub_tile_y = ((data >> 6) & 0x03) as u8;
+        let id_val = (data >> 8) & 0xFFFF;
+        let industry_id = if id_val > 0 {
+            Some(IndustryID(id_val - 1))
+        } else {
+            None
+        };
+
+        Self {
+            industry_type,
+            sub_tile_x,
+            sub_tile_y,
+            industry_id,
+        }
+    }
+}

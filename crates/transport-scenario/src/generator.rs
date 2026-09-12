@@ -401,9 +401,24 @@ impl MapGenerator {
             placed_industries += 1;
         }
 
+        // 5. Place lush tree groves on grasslands and hills
+        for y in 1..height.saturating_sub(1) {
+            for x in 1..width.saturating_sub(1) {
+                let t = TileIndex::new(x, y);
+                if let Some(tile) = world.map.get_mut(t) {
+                    if tile.base.kind == TileKind::Grass && !world.tile_to_industry.contains_key(&t) {
+                        let prob = if tile.base.height > 1 { 18 } else { 8 };
+                        if rng.gen_range(100) < prob {
+                            tile.base.kind = TileKind::Trees;
+                        }
+                    }
+                }
+            }
+        }
+
         world.rebuild_derived_indexes();
 
-        // 5. Initialize Company
+        // 6. Initialize Company
         let company_id = CompanyID(1);
         let player_company = Company::new(
             company_id,

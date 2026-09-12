@@ -61,6 +61,18 @@ impl WorldRenderer {
                     TileKind::Rail => {
                         tiles::draw_tile_rail(tile, map, &mut sprites);
                     }
+                    TileKind::Road => {
+                        tiles::draw_tile_road(tile, map, &mut sprites);
+                    }
+                    TileKind::Industry => {
+                        tiles::draw_tile_industry(tile, map, &mut sprites);
+                    }
+                    TileKind::TunnelBridge => {
+                        tiles::draw_tile_bridge_tunnel(tile, map, &mut sprites);
+                    }
+                    TileKind::Airport => {
+                        tiles::draw_tile_airport(tile, map, &mut sprites);
+                    }
                     _ => {
                         tiles::draw_tile_terrain(tile, map, &mut sprites);
                     }

@@ -100,6 +100,24 @@ impl IndustryID {
     pub const INVALID: Self = Self(u32::MAX);
 }
 
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+pub struct BridgeID(pub u32);
+impl BridgeID {
+    pub const INVALID: Self = Self(u32::MAX);
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+pub struct TunnelID(pub u32);
+impl TunnelID {
+    pub const INVALID: Self = Self(u32::MAX);
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+pub struct AirportID(pub u32);
+impl AirportID {
+    pub const INVALID: Self = Self(u32::MAX);
+}
+
 /// A tile index in the simulation map
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub struct TileIndex {
@@ -216,6 +234,24 @@ impl IsValid for BuildingID {
 impl IsValid for IndustryID {
     fn is_valid(&self) -> bool {
         self.0 != IndustryID::INVALID.0
+    }
+}
+
+impl IsValid for BridgeID {
+    fn is_valid(&self) -> bool {
+        self.0 != BridgeID::INVALID.0
+    }
+}
+
+impl IsValid for TunnelID {
+    fn is_valid(&self) -> bool {
+        self.0 != TunnelID::INVALID.0
+    }
+}
+
+impl IsValid for AirportID {
+    fn is_valid(&self) -> bool {
+        self.0 != AirportID::INVALID.0
     }
 }
 

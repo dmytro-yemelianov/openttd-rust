@@ -62,6 +62,26 @@ pub fn render_terminal_viewport(
             if let Some(v) = vehicle_opt {
                 if v.kind == transport_types::enum_::VehicleKind::Train {
                     out.push_str(&format!("{ANSI_YELLOW}🚂 {ANSI_RESET}"));
+                } else if v.kind == transport_types::enum_::VehicleKind::RoadVehicle {
+                    if let Some(consist) = world.road_vehicles.get(&v.id) {
+                        if consist.def.kind == transport_world::road::RoadVehicleKind::Bus {
+                            out.push_str(&format!("{ANSI_YELLOW}🚌 {ANSI_RESET}"));
+                        } else {
+                            out.push_str(&format!("{ANSI_YELLOW}🚚 {ANSI_RESET}"));
+                        }
+                    } else {
+                        out.push_str(&format!("{ANSI_YELLOW}🚌 {ANSI_RESET}"));
+                    }
+                } else if v.kind == transport_types::enum_::VehicleKind::Aircraft {
+                    if let Some(ac) = world.aircraft.get(&v.id) {
+                        if ac.def.aircraft_type == transport_types::AircraftType::Helicopter {
+                            out.push_str(&format!("{ANSI_GREEN}🚁 {ANSI_RESET}"));
+                        } else {
+                            out.push_str(&format!("{ANSI_WHITE_BOLD}✈️ {ANSI_RESET}"));
+                        }
+                    } else {
+                        out.push_str(&format!("{ANSI_WHITE_BOLD}✈️ {ANSI_RESET}"));
+                    }
                 } else {
                     out.push_str(&format!("{ANSI_WHITE_BOLD}🚢 {ANSI_RESET}"));
                 }
@@ -140,6 +160,54 @@ pub fn render_terminal_viewport(
                             out.push_str(&format!("{ANSI_GRAY}══{ANSI_RESET}"));
                         }
                     }
+                    TileKind::Road => {
+                        if let Some(info) = world.map.get_road_info(tile_idx) {
+                            if info.stop_type != transport_types::RoadStopType::None {
+                                out.push_str(&format!("{ANSI_YELLOW}🚏 {ANSI_RESET}"));
+                            } else if info.road_bits == transport_types::RoadBits::CROSSROADS {
+                                out.push_str(&format!("{ANSI_GRAY}┼┼{ANSI_RESET}"));
+                            } else if info.road_bits == transport_types::RoadBits::X {
+                                out.push_str(&format!("{ANSI_GRAY}──{ANSI_RESET}"));
+                            } else if info.road_bits == transport_types::RoadBits::Y {
+                                out.push_str(&format!("{ANSI_GRAY}││{ANSI_RESET}"));
+                            } else {
+                                out.push_str(&format!("{ANSI_GRAY}┼─{ANSI_RESET}"));
+                            }
+                        } else {
+                            out.push_str(&format!("{ANSI_GRAY}──{ANSI_RESET}"));
+                        }
+                    }
+                    TileKind::TunnelBridge => {
+                        let info = transport_types::TunnelBridgeTileInfo::decode(tile.extension.data);
+                        if info.is_tunnel {
+                            out.push_str(&format!("{ANSI_GRAY}🕳️ {ANSI_RESET}"));
+                        } else {
+                            out.push_str(&format!("{ANSI_WHITE_BOLD}🌉{ANSI_RESET}"));
+                        }
+                    }
+                    TileKind::Airport => {
+                        let info = transport_types::AirportTileInfo::decode(tile.extension.data);
+                        match info.element {
+                            transport_types::AirportTileElement::Runway => {
+                                out.push_str(&format!("{ANSI_GRAY}═✈{ANSI_RESET}"));
+                            }
+                            transport_types::AirportTileElement::Taxiway => {
+                                out.push_str(&format!("{ANSI_YELLOW}─┤{ANSI_RESET}"));
+                            }
+                            transport_types::AirportTileElement::Gate => {
+                                out.push_str(&format!("{ANSI_CYAN_WATER}🛬{ANSI_RESET}"));
+                            }
+                            transport_types::AirportTileElement::Hangar => {
+                                out.push_str(&format!("{ANSI_GRAY}🏬{ANSI_RESET}"));
+                            }
+                            transport_types::AirportTileElement::TerminalBuilding => {
+                                out.push_str(&format!("{ANSI_YELLOW}🏛️ {ANSI_RESET}"));
+                            }
+                            transport_types::AirportTileElement::Helipad => {
+                                out.push_str(&format!("{ANSI_GREEN}🚁{ANSI_RESET}"));
+                            }
+                        }
+                    }
                     _ => {
                         out.push_str(&format!("{ANSI_GRAY}??{ANSI_RESET}"));
                     }
@@ -153,7 +221,7 @@ pub fn render_terminal_viewport(
 
     out.push_str("└──────────────────────────────────────────────────────────────────┘\n");
     out.push_str(&format!(
-        " Legend: {ANSI_CYAN_WATER}~~{ANSI_RESET} Water | {ANSI_GREEN}..{ANSI_RESET} Grass | {ANSI_YELLOW}⌂ {ANSI_RESET} Town | {ANSI_GRAY}🏭{ANSI_RESET} Industry | {ANSI_YELLOW}⚓ {ANSI_RESET} Dock | {ANSI_GRAY}══{ANSI_RESET} Track | 🚦 Signal | 🚂 Train\n"
+        " Legend: {ANSI_CYAN_WATER}~~{ANSI_RESET} Water | {ANSI_GREEN}..{ANSI_RESET} Grass | {ANSI_YELLOW}⌂ {ANSI_RESET} Town | {ANSI_GRAY}🏭{ANSI_RESET} Industry | {ANSI_YELLOW}⚓ {ANSI_RESET} Dock | {ANSI_GRAY}══{ANSI_RESET} Track | 🚦 Signal | 🚂 Train | ── Road | 🚏 Stop | 🚌 Bus | 🚚 Truck | 🌉 Bridge | 🕳️ Tunnel | ═✈ Runway | 🛬 Gate | ✈️ Plane | 🚁 Heli\n"
     ));
     out
 }

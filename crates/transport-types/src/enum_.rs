@@ -14,6 +14,7 @@ pub enum TileKind {
     Industry,
     TunnelBridge,
     OilRig,
+    Airport,
     // Add more as needed
 }
 
@@ -149,17 +150,6 @@ pub enum SignalType {
     Custom(u16),
 }
 
-/// Road types
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
-pub enum RoadType {
-    None,
-    Concrete,
-    Asphalt,
-    Gravel,
-    /// Custom road from NewGRF
-    Custom(u16),
-}
-
 /// Person activity state
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub enum PersonActivity {
@@ -222,6 +212,39 @@ pub enum IndustryType {
 }
 
 impl IndustryType {
+    /// Convert IndustryType to a compact 4-bit numeric identifier.
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::CoalMine => 0,
+            Self::Forest => 1,
+            Self::OilWells => 2,
+            Self::IronOreMine => 3,
+            Self::Farm => 4,
+            Self::PowerPlant => 5,
+            Self::Sawmill => 6,
+            Self::OilRefinery => 7,
+            Self::SteelMill => 8,
+            Self::Factory => 9,
+        }
+    }
+
+    /// Construct IndustryType from numeric identifier.
+    pub const fn from_u8(val: u8) -> Option<Self> {
+        match val {
+            0 => Some(Self::CoalMine),
+            1 => Some(Self::Forest),
+            2 => Some(Self::OilWells),
+            3 => Some(Self::IronOreMine),
+            4 => Some(Self::Farm),
+            5 => Some(Self::PowerPlant),
+            6 => Some(Self::Sawmill),
+            7 => Some(Self::OilRefinery),
+            8 => Some(Self::SteelMill),
+            9 => Some(Self::Factory),
+            _ => None,
+        }
+    }
+
     /// Returns the behavior model for this industry type.
     pub fn behavior(&self) -> IndustryBehavior {
         match self {
