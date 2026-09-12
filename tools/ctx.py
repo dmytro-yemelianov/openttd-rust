@@ -79,6 +79,15 @@ def cmd_status(args):
     print("Tip: Run 'python3 tools/ctx.py task' to view active task requirements.")
 
 
+class AmbiguousTask(Exception):
+    """Raised when a task identifier matches more than one card."""
+
+    def __init__(self, task_arg, candidates):
+        super().__init__(task_arg)
+        self.task_arg = task_arg
+        self.candidates = candidates
+
+
 def resolve_task_file(task_arg, state):
     """Resolve a task identifier (e.g. 1, 01, commands, task_01_commands) to a markdown file."""
     if not task_arg:
@@ -99,10 +108,23 @@ def resolve_task_file(task_arg, state):
     # Search in tasks dir
     task_files = sorted(TASKS_DIR.glob("*.md"))
     arg_lower = task_arg.lower()
+
+    # Exact stem match always wins (e.g. "02_orders")
     for tf in task_files:
-        stem = tf.stem.lower()
-        if arg_lower in stem or stem.startswith(arg_lower.zfill(2)):
+        if tf.stem.lower() == arg_lower:
             return tf
+
+    matches = [
+        tf
+        for tf in task_files
+        if arg_lower in tf.stem.lower() or tf.stem.lower().startswith(arg_lower.zfill(2))
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        # A bare phase number like "02" matches several cards; returning the
+        # alphabetically first one silently hands the agent the wrong task.
+        raise AmbiguousTask(task_arg, [tf.stem for tf in matches])
 
     return None
 
@@ -110,7 +132,17 @@ def resolve_task_file(task_arg, state):
 def cmd_task(args):
     """Print bounded task requirements card (< 50 lines)."""
     state = load_state()
-    task_file = resolve_task_file(args.task_id, state)
+    try:
+        task_file = resolve_task_file(args.task_id, state)
+    except AmbiguousTask as exc:
+        print(
+            f"Task '{exc.task_arg}' is ambiguous - {len(exc.candidates)} cards match:",
+            file=sys.stderr,
+        )
+        for stem in exc.candidates:
+            print(f"  - {stem}", file=sys.stderr)
+        print("Re-run with a full card name.", file=sys.stderr)
+        sys.exit(1)
     if not task_file or not task_file.exists():
         print(f"Task '{args.task_id}' not found. Available tasks:", file=sys.stderr)
         for tf in sorted(TASKS_DIR.glob("*.md")):

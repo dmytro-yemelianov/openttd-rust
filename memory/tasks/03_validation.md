@@ -1,6 +1,6 @@
 # Task 3: Validated State and Arithmetic (`memory/tasks/03_validation.md`)
 
-## Status: PENDING (Depends on Task 2)
+## Status: COMPLETED (Depends on Task 2)
 
 ## Problem Description
 - Map creation and tile lookup currently panic or exhibit undefined behavior on malformed dimensions.

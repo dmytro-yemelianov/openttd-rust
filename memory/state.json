@@ -9,7 +9,7 @@
     "cargo_clippy": "clean (--workspace --locked --all-targets -- -D warnings)",
     "cargo_test": "173 passed, 0 failures, 100% pass rate",
     "cargo_fmt": "dirty (pre-existing, not enforced by CI)",
-    "lean_lake_build": "clean (19 jobs, Transport + 16 Transport.* modules)",
+    "lean_lake_build": "clean (19 jobs, Transport + 16 Transport.* modules; verified by tools/check_lean_coverage.py)",
     "graph_indexed": true,
     "graph_persisted": ".codebase-memory/graph.db.zst",
     "graph_nodes": 3223,
@@ -358,10 +358,22 @@
         "transport-world-render",
         "transport-wasm"
       ]
+    },
+    "task_h3_lean_coverage": {
+      "name": "Delete unbuilt legacy Lean modules and enforce lake coverage + sorry-free proofs in CI",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h3_render_tiles"
+      ],
+      "target_crates": [
+        "lean",
+        "tools",
+        "ci"
+      ]
     }
   },
   "known_gaps": [
-    "lean/src/*.lean top-level modules (TileIndex, CargoConservation, IDValidity, OrderListSharing, Pathfinding, PersonLocation, VehicleOrder, Main) are NOT imported by Transport.lean, so `lake build` and CI never compile them; lean/src/TileIndex.lean still contains 2 `sorry`s. The proven replacements live in Transport.lean and lean/src/Transport/*.",
     "`cargo fmt --all --check` reports pre-existing diffs (e.g. crates/transport-api/examples/terminal_sim.rs); CI does not run fmt.",
     "wasm-pack is not installed locally; web/pkg is rebuilt via wasm-bindgen.",
     "PLAN.md phases 0-6 and specs/003 repair sequence are fully consumed; no written plan exists past Horizon 3."

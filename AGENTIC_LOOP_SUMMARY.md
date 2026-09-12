@@ -24,7 +24,8 @@ Gates below were re-run on 2026-09-13 at `feat/horizon-3-roads-bridges-aviation`
 - **173/173 Passing Tests**: `cargo test --workspace --locked` passes 100% across all crates.
 - **Zero Compiler & Clippy Warnings**: `cargo clippy --workspace --locked --all-targets -- -D warnings` is clean.
 - **Formal Verification in Lean 4**: `lake build` completes in 19 jobs with zero errors — `Transport.lean` plus 16 `Transport.*` proof modules (RoadTopology, BridgeTunnel, Aviation, Render, WorldRender, Atlas, Scenario, Dashboard, Tools, RingBuffer, PeepEconomy, JournalIntegrity, PathfindingBudget, TraceEquivalence, IDValidity, PersonLocation).
-- **Automated CI/CD**: `.github/workflows/rust.yml` enforces `cargo check`, `cargo clippy -D warnings`, `cargo test` and `lake build` on all pushes and PRs.
+- **Automated CI/CD**: `.github/workflows/rust.yml` enforces `cargo check`, `cargo clippy -D warnings`, `cargo test`, `lake build` and `tools/check_lean_coverage.py` on all pushes and PRs.
+- **Verified Lean coverage**: every module under `lean/src` is reachable from the `Transport` default target and contains zero `sorry`/`admit` - enforced by `tools/check_lean_coverage.py`, not by convention.
 
 ## Transport Modes Implemented
 
@@ -48,7 +49,6 @@ The simulation operates as a deterministic discrete-tick microkernel:
 
 ## Known Gaps
 
-- `lean/src/*.lean` top-level modules (`TileIndex`, `CargoConservation`, `IDValidity`, `OrderListSharing`, `Pathfinding`, `PersonLocation`, `VehicleOrder`, `Main`) are **not** imported by `Transport.lean`, so `lake build` and CI never compile them. `lean/src/TileIndex.lean` still contains 2 `sorry`s; its proven replacement lives in `Transport.lean`. Either delete the legacy files or wire them into the default target.
 - `cargo fmt --all --check` reports pre-existing diffs (e.g. `crates/transport-api/examples/terminal_sim.rs`). CI does not run `cargo fmt`.
 - `wasm-pack` is not installed locally; `web/pkg` is rebuilt through `wasm-bindgen`.
 - `PLAN.md` (phases 0-6) and `specs/003-correctness-and-performance-plan.md` are fully consumed. There is no written plan past Horizon 3 — the next horizon still needs to be chosen.
@@ -80,6 +80,7 @@ cd lean && lake build
 
 ## Agent Harness
 
+- `python3 tools/check_lean_coverage.py` - fails if any `lean/src/**/*.lean` is not compiled by `lake build` or contains an unproven hole.
 - `python3 tools/ctx.py status | task | check | test | slice | symbols | update-task` — token-efficient project status and code slicing. Note: `slice`/`symbols` are regex + brace-counting, **not** AST-based.
 - `codebase-memory-mcp` graph: re-indexed 2026-09-13 (3223 nodes, 15441 edges), persisted to `.codebase-memory/graph.db.zst`.
   Re-index with: `codebase-memory-mcp cli index_repository --repo-path <repo> --mode full --persistence true`

@@ -1,6 +1,6 @@
 # Task 1: Commands and Observable Failures (`memory/tasks/01_commands.md`)
 
-## Status: READY_FOR_RETRY (Step 1 in Repair Sequence)
+## Status: COMPLETED (Step 1 in Repair Sequence)
 
 ## Problem Description
 - `Simulator::tick()` currently drains queued commands and discards their results.

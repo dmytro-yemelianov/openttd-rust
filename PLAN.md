@@ -277,7 +277,9 @@ To achieve mathematical certainty for critical invariants, we will use the Lean 
 4. **Continuous Verification**: Include Lean proofs in CI to guarantee ongoing correctness
 
 ### Implementation Steps
-1. Set up Lean 4 project with mathlib4 (created in `lean/` directory)
+1. Set up Lean 4 project (created in `lean/` directory; core Lean 4 only - the
+   project deliberately has no `mathlib` dependency, so proofs use `Nat`/`List`
+   lemmas from core)
 2. Develop verified theories for:
    - Tile indexing and map bounds (`TileIndex.lean`)
    - Strongly-typed ID systems
@@ -289,7 +291,9 @@ To achieve mathematical certainty for critical invariants, we will use the Lean 
 
 ### Tools
 - Lean 4 theorem prover
-- Mathlib4 mathematical library
+- Lean 4 core library (no mathlib dependency)
+- `tools/check_lean_coverage.py`: CI guard that every module under `lean/src` is
+  compiled by `lake build` and contains no `sorry`/`admit`
 - Custom verification theories in `lean/src/`
 
 ## Next Immediate Actions

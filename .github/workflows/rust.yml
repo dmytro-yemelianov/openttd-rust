@@ -37,3 +37,5 @@ jobs:
     - name: Build Lean proofs
       working-directory: lean
       run: lake build
+    - name: Verify every Lean module is compiled and sorry-free
+      run: python3 tools/check_lean_coverage.py

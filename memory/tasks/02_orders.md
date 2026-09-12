@@ -1,6 +1,6 @@
 # Task 2: Orders and Deterministic Ticks (`memory/tasks/02_orders.md`)
 
-## Status: PENDING (Depends on Task 1)
+## Status: COMPLETED (Depends on Task 1)
 
 ## Problem Description
 - `Simulator::tick()` mutates order indexes blindly without executing orders or checking valid bounds.
