@@ -1,9 +1,16 @@
-use transport_sim::Simulator;
+use transport_sim::{Command, CommandResult, CommandSuccess, Simulator};
 use transport_types::unit::{CargoAmount, Money, Ticks};
 use transport_types::{CargoType, CompanyID, StationID, TileIndex, VehicleID};
 use transport_world::cargo_packet::CargoPacket;
 use transport_world::map::MapSize;
 use transport_world::{Company, Station};
+
+fn unwrap_success(result: CommandResult) -> CommandSuccess {
+    match result {
+        CommandResult::Success(s) => s,
+        CommandResult::Failure(f) => panic!("Command failed: {f:?}"),
+    }
+}
 
 #[test]
 fn vehicle_packets_and_aggregate_cargo_agree() {
@@ -115,5 +122,110 @@ fn loading_a_vehicle_records_its_source_station_and_tick() {
     assert_eq!(
         packet.loaded_at_tick,
         loaded_on_tick.expect("cargo loaded, so a tick must have been recorded")
+    );
+}
+
+/// `Command::LoadCargo` and `Command::UnloadCargo` are a second mutation path
+/// for `vehicle.cargo`, separate from the tick-driven logistics driver. Both
+/// must keep `vehicle.packets` in exact step with `vehicle.cargo`: loading
+/// must create a matching packet (otherwise `packets` under-states what the
+/// vehicle carries) and unloading must remove the same amount from `packets`
+/// (otherwise `packets` over-states it -- stale packets that outlive the
+/// cargo they describe, which is the bug this test guards against).
+#[test]
+fn load_and_unload_commands_keep_packets_in_step_with_cargo() {
+    use transport_types::enum_::VehicleKind;
+    use transport_types::EngineID;
+
+    let mut sim = Simulator::new(MapSize::new(16, 16));
+
+    let company_id = match unwrap_success(sim.process_command(Command::CreateCompany {
+        name: "Provenance Freight".to_string(),
+        money: Money(1_000_000),
+        color: 0x00FF00,
+    })) {
+        CommandSuccess::CompanyCreated(id) => id,
+        other => panic!("Expected CompanyCreated, got {other:?}"),
+    };
+
+    let station_tile = TileIndex::new(2, 2);
+    let station_id = match unwrap_success(sim.process_command(Command::BuildStation {
+        company_id,
+        name: "Harbor".to_string(),
+        tiles: vec![station_tile],
+    })) {
+        CommandSuccess::StationBuilt(id) => id,
+        other => panic!("Expected StationBuilt, got {other:?}"),
+    };
+
+    sim.world
+        .stations
+        .get_mut(&station_id)
+        .unwrap()
+        .add_waiting_cargo(CargoType(0), CargoAmount(100));
+
+    let order_list_id = match unwrap_success(sim.process_command(Command::CreateOrderList {})) {
+        CommandSuccess::OrderListCreated(id) => id,
+        other => panic!("Expected OrderListCreated, got {other:?}"),
+    };
+
+    let vehicle_id = match unwrap_success(sim.process_command(Command::PurchaseVehicle {
+        company_id,
+        engine_id: EngineID(1),
+        kind: VehicleKind::Ship,
+        position: station_tile,
+        order_list_id,
+    })) {
+        CommandSuccess::VehiclePurchased(id) => id,
+        other => panic!("Expected VehiclePurchased, got {other:?}"),
+    };
+
+    // Load 50 units through the command handler (not the tick-driven driver).
+    unwrap_success(sim.process_command(Command::LoadCargo {
+        vehicle_id,
+        station_id,
+        cargo_type: CargoType(0),
+        amount: CargoAmount(50),
+    }));
+
+    let vehicle = &sim.world.vehicles[&vehicle_id];
+    assert!(
+        !vehicle.cargo.is_empty(),
+        "LoadCargo must have loaded cargo for this test to mean anything"
+    );
+    let mut cargo_after_load = vehicle.cargo.clone();
+    cargo_after_load.sort_by_key(|(t, _)| t.0);
+    assert_eq!(
+        vehicle.packets.totals(),
+        cargo_after_load,
+        "Command::LoadCargo must create a matching packet, not just update the aggregate"
+    );
+    let packet_units_after_load = vehicle.packets.total_count();
+
+    // Partially unload 20 of the 50 units through the command handler.
+    unwrap_success(sim.process_command(Command::UnloadCargo {
+        vehicle_id,
+        station_id,
+        cargo_type: CargoType(0),
+        amount: CargoAmount(20),
+    }));
+
+    let vehicle = &sim.world.vehicles[&vehicle_id];
+    let remaining_cargo: u32 = vehicle.cargo.iter().map(|(_, a)| a.0).sum();
+    assert_eq!(remaining_cargo, 30, "sanity check: 50 - 20 == 30 in cargo");
+
+    let mut cargo_after_unload = vehicle.cargo.clone();
+    cargo_after_unload.sort_by_key(|(t, _)| t.0);
+    assert_eq!(
+        vehicle.packets.totals(),
+        cargo_after_unload,
+        "Command::UnloadCargo must remove the same amount from packets as it \
+         removes from cargo, not leave stale packets behind"
+    );
+
+    let packet_units_after_unload = vehicle.packets.total_count();
+    assert!(
+        packet_units_after_unload < packet_units_after_load,
+        "packets must shrink on unload: {packet_units_after_unload} was not less than {packet_units_after_load}"
     );
 }

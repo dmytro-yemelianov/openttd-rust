@@ -239,6 +239,52 @@ impl CargoPacketQueue {
     pub fn drain(&mut self) -> Vec<CargoPacket> {
         self.packets.drain(..).collect()
     }
+
+    /// Remove up to `max_count` units of `cargo_type` from the queue, oldest
+    /// first, splitting the last partially-consumed packet as needed.
+    /// Unlike `take_up_to`, this does not touch packets of a different cargo
+    /// type it walks past on the way -- a partial unload of one cargo type
+    /// must not disturb another cargo type's provenance still aboard.
+    pub fn take_up_to_by_type<F>(
+        &mut self,
+        cargo_type: CargoType,
+        max_count: u32,
+        mut id_gen: F,
+    ) -> Vec<CargoPacket>
+    where
+        F: FnMut() -> CargoPacketID,
+    {
+        let mut taken = Vec::new();
+        let mut needed = max_count;
+        let mut rebuilt: VecDeque<CargoPacket> = VecDeque::with_capacity(self.packets.len());
+
+        while let Some(packet) = self.packets.pop_front() {
+            if needed == 0 || packet.cargo_type != cargo_type {
+                rebuilt.push_back(packet);
+                continue;
+            }
+
+            if packet.count <= needed {
+                needed -= packet.count;
+                taken.push(packet);
+            } else {
+                let new_id = id_gen();
+                match packet.split(needed, new_id) {
+                    Ok((part_take, part_keep)) => {
+                        taken.push(part_take);
+                        rebuilt.push_back(part_keep);
+                    }
+                    Err(_) => {
+                        rebuilt.push_back(packet);
+                    }
+                }
+                needed = 0;
+            }
+        }
+
+        self.packets = rebuilt;
+        taken
+    }
 }
 
 #[cfg(test)]

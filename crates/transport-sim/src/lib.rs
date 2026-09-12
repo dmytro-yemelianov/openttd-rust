@@ -1128,36 +1128,63 @@ impl Simulator {
                 cargo_type,
                 amount,
             } => {
-                let vehicle = match self.world.vehicles.get_mut(vehicle_id) {
-                    Some(v) => v,
+                let vehicle_position = match self.world.vehicles.get(vehicle_id) {
+                    Some(v) => v.position,
                     None => {
                         return CommandResult::Failure(CommandFailure::VehicleNotFound(*vehicle_id))
                     }
                 };
-                let station = match self.world.stations.get_mut(station_id) {
-                    Some(s) => s,
-                    None => {
-                        return CommandResult::Failure(CommandFailure::StationNotFound(*station_id))
+                let transfer = {
+                    let station = match self.world.stations.get_mut(station_id) {
+                        Some(s) => s,
+                        None => {
+                            return CommandResult::Failure(CommandFailure::StationNotFound(
+                                *station_id,
+                            ))
+                        }
+                    };
+                    if !station.tiles.contains(&vehicle_position) {
+                        return CommandResult::Failure(CommandFailure::InvalidPlacement(
+                            "Vehicle is not positioned at station".to_string(),
+                        ));
                     }
+                    let goods = match station
+                        .goods
+                        .iter_mut()
+                        .find(|g| g.cargo_type == *cargo_type)
+                    {
+                        Some(g) => g,
+                        None => return CommandResult::Failure(CommandFailure::NoCargoAvailable),
+                    };
+                    let transfer = std::cmp::min(goods.amount.0, amount.0);
+                    if transfer == 0 {
+                        return CommandResult::Failure(CommandFailure::NoCargoAvailable);
+                    }
+                    goods.amount.0 -= transfer;
+                    transfer
                 };
-                if !station.tiles.contains(&vehicle.position) {
-                    return CommandResult::Failure(CommandFailure::InvalidPlacement(
-                        "Vehicle is not positioned at station".to_string(),
+
+                // Every failure path above has already returned, so the station
+                // side of the transfer is committed and `transfer > 0`. Allocate
+                // the packet id (needs the whole `self.world`, so it cannot be
+                // done while `vehicle`/`station` are borrowed) and record
+                // provenance alongside the aggregate, exactly as the driver and
+                // `handle_cargo_transfer` do.
+                let packet_id = self.world.next_cargo_packet_id();
+                let tick = self.world.tick;
+                let vehicle =
+                    self.world.vehicles.get_mut(vehicle_id).expect(
+                        "vehicle existed moments ago in this same synchronous command handler",
+                    );
+                vehicle
+                    .packets
+                    .push(transport_world::cargo_packet::CargoPacket::new(
+                        packet_id,
+                        *cargo_type,
+                        transfer,
+                        *station_id,
+                        tick,
                     ));
-                }
-                let goods = match station
-                    .goods
-                    .iter_mut()
-                    .find(|g| g.cargo_type == *cargo_type)
-                {
-                    Some(g) => g,
-                    None => return CommandResult::Failure(CommandFailure::NoCargoAvailable),
-                };
-                let transfer = std::cmp::min(goods.amount.0, amount.0);
-                if transfer == 0 {
-                    return CommandResult::Failure(CommandFailure::NoCargoAvailable);
-                }
-                goods.amount.0 -= transfer;
                 if let Some(entry) = vehicle.cargo.iter_mut().find(|(c, _)| *c == *cargo_type) {
                     entry.1 .0 += transfer;
                 } else {
@@ -1173,33 +1200,64 @@ impl Simulator {
                 cargo_type,
                 amount,
             } => {
-                let vehicle = match self.world.vehicles.get_mut(vehicle_id) {
-                    Some(v) => v,
+                let vehicle_position = match self.world.vehicles.get(vehicle_id) {
+                    Some(v) => v.position,
                     None => {
                         return CommandResult::Failure(CommandFailure::VehicleNotFound(*vehicle_id))
                     }
                 };
-                let station = match self.world.stations.get_mut(station_id) {
-                    Some(s) => s,
+                let station_tiles_contain_vehicle = match self.world.stations.get(station_id) {
+                    Some(s) => s.tiles.contains(&vehicle_position),
                     None => {
                         return CommandResult::Failure(CommandFailure::StationNotFound(*station_id))
                     }
                 };
-                if !station.tiles.contains(&vehicle.position) {
+                if !station_tiles_contain_vehicle {
                     return CommandResult::Failure(CommandFailure::InvalidPlacement(
                         "Vehicle is not positioned at station".to_string(),
                     ));
                 }
-                let cargo_entry = match vehicle.cargo.iter_mut().find(|(c, _)| *c == *cargo_type) {
-                    Some(e) => e,
+                let transfer = match self
+                    .world
+                    .vehicles
+                    .get(vehicle_id)
+                    .and_then(|v| v.cargo.iter().find(|(c, _)| *c == *cargo_type))
+                {
+                    Some((_, a)) => std::cmp::min(a.0, amount.0),
                     None => return CommandResult::Failure(CommandFailure::NoCargoAvailable),
                 };
-                let transfer = std::cmp::min(cargo_entry.1 .0, amount.0);
                 if transfer == 0 {
                     return CommandResult::Failure(CommandFailure::NoCargoAvailable);
                 }
-                cargo_entry.1 .0 -= transfer;
+
+                // Every failure path above has already returned, so `transfer >
+                // 0` and nothing has been mutated yet. Allocate the packet id a
+                // split might need (needs the whole `self.world`, so it cannot
+                // be done while `vehicle` is borrowed) before touching the
+                // vehicle or station.
+                let packet_split_id = self.world.next_cargo_packet_id();
+
+                let vehicle =
+                    self.world.vehicles.get_mut(vehicle_id).expect(
+                        "vehicle existed moments ago in this same synchronous command handler",
+                    );
+                if let Some(cargo_entry) = vehicle.cargo.iter_mut().find(|(c, _)| *c == *cargo_type)
+                {
+                    cargo_entry.1 .0 -= transfer;
+                }
+                // Keep packet provenance in step with the aggregate: drop the
+                // same amount of this cargo type from `packets`, oldest packet
+                // first, so `packets` never overstates what the vehicle is
+                // actually carrying.
+                vehicle
+                    .packets
+                    .take_up_to_by_type(*cargo_type, transfer, || packet_split_id);
                 let company_id = vehicle.company_id;
+
+                let station =
+                    self.world.stations.get_mut(station_id).expect(
+                        "station existed moments ago in this same synchronous command handler",
+                    );
                 if let Some(g) = station
                     .goods
                     .iter_mut()

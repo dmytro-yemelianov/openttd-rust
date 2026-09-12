@@ -45,13 +45,17 @@ pub struct Vehicle {
     pub state: VehicleState, // Execution state of vehicle in order schedule
     pub cargo: Vec<(CargoType, CargoAmount)>, // Cargo carried
     /// Provenance for the cargo in `cargo`: which station each parcel came
-    /// from and when it was loaded. Revenue needs both. The logistics
-    /// load path pushes a matching packet every time it adds to `cargo`, so
-    /// the two agree for any cargo picked up that way; call sites that set
-    /// `cargo` directly (tests seeding a vehicle's hold, older command
-    /// handlers) do not populate `packets`, so `cargo` remains the
-    /// authoritative aggregate and `packets` is best-effort provenance on
-    /// top of it, not a strict invariant enforced everywhere.
+    /// from and when it was loaded. Revenue needs both. Invariant: `packets`
+    /// accounts for exactly the cargo in `cargo` (`packets.totals() ==
+    /// cargo`, as multisets over cargo type). Every mutation site that
+    /// changes `cargo` -- `Command::LoadCargo`/`Command::UnloadCargo`, the
+    /// logistics driver's load/unload, and `Simulator::handle_cargo_transfer`
+    /// -- maintains both together: loading pushes a matching packet,
+    /// unloading removes the same amount of that cargo type from `packets`
+    /// (oldest packet first). The one way to break the invariant is to
+    /// construct a `Vehicle` or mutate `cargo` directly, bypassing every
+    /// mutation site above (some test fixtures do this to seed a vehicle's
+    /// hold); that is not a supported way to give a vehicle cargo.
     #[serde(default)]
     pub packets: crate::cargo_packet::CargoPacketQueue,
     pub orders: OrderListID,           // The order list this vehicle is following
