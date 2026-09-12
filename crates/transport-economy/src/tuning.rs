@@ -35,3 +35,10 @@ pub const MAX_PENALTY_PERCENT: i64 = 50;
 
 /// Minimum revenue for any delivery of at least one unit.
 pub const MIN_DELIVERY_REVENUE: i64 = 1;
+
+/// Base for percentage conversions. This is a unit base, NOT a tunable: changing
+/// it changes what "percent" means rather than retuning the economy.
+pub const PERCENT_BASE: i64 = 100;
+
+/// Base for permille conversions. A unit base, NOT a tunable — see PERCENT_BASE.
+pub const PERMILLE_BASE: i64 = 1_000;

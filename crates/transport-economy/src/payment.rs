@@ -68,16 +68,16 @@ pub fn delivery_revenue(
     let (factor, percentage, penalty) = cargo.resolved();
     let distance = (distance as i64).max(1);
     let decay = transit_decay_permille(transit_ticks)
-        .saturating_mul(100 - penalty)
-        .saturating_div(100);
+        .saturating_mul(tuning::PERCENT_BASE - penalty)
+        .saturating_div(tuning::PERCENT_BASE);
 
     let raw = (count as i64)
         .saturating_mul(distance)
         .saturating_mul(factor)
         .saturating_mul(percentage)
-        .saturating_div(100)
+        .saturating_div(tuning::PERCENT_BASE)
         .saturating_mul(decay)
-        .saturating_div(1_000)
+        .saturating_div(tuning::PERMILLE_BASE)
         .saturating_div(tuning::REVENUE_SCALE_DIVISOR);
 
     Money(raw.max(tuning::MIN_DELIVERY_REVENUE))
