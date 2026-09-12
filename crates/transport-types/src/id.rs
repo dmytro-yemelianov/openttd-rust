@@ -52,7 +52,9 @@ impl CargoType {
     pub const STEEL: Self = Self(8);
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Copy, Clone, Default, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize,
+)]
 pub struct CargoPacketID(pub u32);
 impl CargoPacketID {
     pub const INVALID: Self = Self(u32::MAX);

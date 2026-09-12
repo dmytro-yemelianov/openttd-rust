@@ -235,6 +235,8 @@ pub struct World {
     /// Derived spatial lookup mapping tile indices to airport IDs
     #[serde(skip)]
     pub tile_to_airport: HashMap<TileIndex, transport_types::AirportID>,
+    #[serde(default)]
+    pub next_cargo_packet_id: transport_types::CargoPacketID,
     // TODO: more fields (economy, climate, etc.)
 }
 
@@ -363,6 +365,7 @@ impl World {
             airports: HashMap::new(),
             aircraft: HashMap::new(),
             tile_to_airport: HashMap::new(),
+            next_cargo_packet_id: transport_types::CargoPacketID(0),
         }
     }
 
@@ -542,6 +545,15 @@ impl World {
             }
         }
         None
+    }
+
+    /// Allocate the next cargo packet ID. Packets are ephemeral and bounded by
+    /// vehicle capacity, so exhaustion wraps to 0 rather than failing a
+    /// command; IDs are identity only and are never used as map keys.
+    pub fn next_cargo_packet_id(&mut self) -> transport_types::CargoPacketID {
+        let id = self.next_cargo_packet_id;
+        self.next_cargo_packet_id = transport_types::CargoPacketID(id.0.wrapping_add(1));
+        id
     }
 }
 
@@ -2110,6 +2122,7 @@ impl Simulator {
                     current_order: None,
                     state: VehicleState::Idle,
                     cargo: Vec::new(),
+                    packets: transport_world::cargo_packet::CargoPacketQueue::new(),
                     orders: order_list_id,
                     next_waypoint: None,
                 };
@@ -2751,7 +2764,15 @@ impl Simulator {
                 None => continue,
             };
 
-            // 1. Unload any cargo on the vehicle
+            // 1. Unload any cargo on the vehicle. `cargo` stays authoritative
+            // for what is actually delivered (revenue, station goods): some
+            // call sites set it directly without a matching packet (tests
+            // that pre-seed a vehicle's hold, older command handlers), so
+            // trusting `packets` alone here would silently drop cargo nobody
+            // ever packet-tracked. `packets` is drained in the same pass
+            // purely to clear stale provenance before the vehicle's next
+            // load; Task 3 threads real per-packet provenance through
+            // delivery when it adds distance/time-based revenue.
             let mut unloaded = Vec::new();
             if let Some(vehicle) = self.world.vehicles.get_mut(&vehicle_id) {
                 for (cargo_type, amount) in vehicle.cargo.drain(..) {
@@ -2759,6 +2780,7 @@ impl Simulator {
                         unloaded.push((cargo_type, amount));
                     }
                 }
+                vehicle.packets.drain();
             }
             for (cargo_type, amount) in unloaded {
                 if let Some(station) = self.world.stations.get_mut(&station_id) {
@@ -2816,25 +2838,41 @@ impl Simulator {
                 .unwrap_or(0);
             let available_cap = capacity.saturating_sub(current_load);
             if available_cap > 0 {
-                if let Some(station) = self.world.stations.get_mut(&station_id) {
-                    for goods in &mut station.goods {
-                        if goods.amount.0 > 0 {
-                            let transfer = std::cmp::min(goods.amount.0, available_cap);
-                            goods.amount.0 -= transfer;
-                            if let Some(vehicle) = self.world.vehicles.get_mut(&vehicle_id) {
-                                if let Some(e) = vehicle
-                                    .cargo
-                                    .iter_mut()
-                                    .find(|(c, _)| *c == goods.cargo_type)
-                                {
-                                    e.1 .0 += transfer;
-                                } else {
-                                    vehicle
-                                        .cargo
-                                        .push((goods.cargo_type, CargoAmount(transfer)));
-                                }
+                // Find (at most) one goods entry to draw from, updating the
+                // station's waiting amount here while `station` is borrowed.
+                // The packet allocation and vehicle mutation happen
+                // afterwards so we never hold a borrow of `self.world.stations`
+                // at the same time as a call that needs the whole `self.world`
+                // (`next_cargo_packet_id`) or a borrow of `self.world.vehicles`.
+                let transferred = self
+                    .world
+                    .stations
+                    .get_mut(&station_id)
+                    .and_then(|station| {
+                        station.goods.iter_mut().find_map(|goods| {
+                            if goods.amount.0 > 0 {
+                                let transfer = std::cmp::min(goods.amount.0, available_cap);
+                                goods.amount.0 -= transfer;
+                                Some((goods.cargo_type, transfer))
+                            } else {
+                                None
                             }
-                            break;
+                        })
+                    });
+
+                if let Some((cargo_type, transfer)) = transferred {
+                    let packet_id = self.world.next_cargo_packet_id();
+                    let tick = self.world.tick;
+                    if let Some(vehicle) = self.world.vehicles.get_mut(&vehicle_id) {
+                        vehicle
+                            .packets
+                            .push(transport_world::cargo_packet::CargoPacket::new(
+                                packet_id, cargo_type, transfer, station_id, tick,
+                            ));
+                        if let Some(e) = vehicle.cargo.iter_mut().find(|(c, _)| *c == cargo_type) {
+                            e.1 .0 += transfer;
+                        } else {
+                            vehicle.cargo.push((cargo_type, CargoAmount(transfer)));
                         }
                     }
                 }

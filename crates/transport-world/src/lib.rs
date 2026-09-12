@@ -8,6 +8,7 @@
 
 pub mod aviation;
 pub mod bridge_tunnel;
+pub mod cargo_packet;
 pub mod definitions;
 pub mod entities;
 pub mod industry;

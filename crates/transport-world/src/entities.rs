@@ -44,6 +44,16 @@ pub struct Vehicle {
     #[serde(default)]
     pub state: VehicleState, // Execution state of vehicle in order schedule
     pub cargo: Vec<(CargoType, CargoAmount)>, // Cargo carried
+    /// Provenance for the cargo in `cargo`: which station each parcel came
+    /// from and when it was loaded. Revenue needs both. The logistics
+    /// load path pushes a matching packet every time it adds to `cargo`, so
+    /// the two agree for any cargo picked up that way; call sites that set
+    /// `cargo` directly (tests seeding a vehicle's hold, older command
+    /// handlers) do not populate `packets`, so `cargo` remains the
+    /// authoritative aggregate and `packets` is best-effort provenance on
+    /// top of it, not a strict invariant enforced everywhere.
+    #[serde(default)]
+    pub packets: crate::cargo_packet::CargoPacketQueue,
     pub orders: OrderListID,           // The order list this vehicle is following
     #[serde(default)]
     pub next_waypoint: Option<TileIndex>, // Next navigation waypoint planned by solvers
@@ -69,6 +79,7 @@ impl Vehicle {
             current_order: None,
             state: VehicleState::Idle,
             cargo: Vec::new(),
+            packets: crate::cargo_packet::CargoPacketQueue::new(),
             orders,
             next_waypoint: None,
         }

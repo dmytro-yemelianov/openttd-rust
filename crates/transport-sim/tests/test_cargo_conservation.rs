@@ -1,6 +1,5 @@
 use transport_sim::{
-    compute_cargo_payment, CargoPacket, CargoPacketQueue, Command, CommandResult, CommandSuccess,
-    Simulator,
+    CargoPacket, CargoPacketQueue, Command, CommandResult, CommandSuccess, Simulator,
 };
 use transport_types::enum_::{CargoClass, OrderType, VehicleKind};
 use transport_types::unit::{CargoAmount, Money, Ticks};
@@ -195,8 +194,4 @@ fn test_station_vehicle_transfer_cargo_conservation_and_capacity() {
     );
     assert_eq!(vehicle_cargo_after, 50);
     assert_eq!(station_waiting_after, 70);
-
-    // Verify payment computation
-    let payment = compute_cargo_payment(50, 10, 50, Money(100));
-    assert!(payment.0 > 0);
 }

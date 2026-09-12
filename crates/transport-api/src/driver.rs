@@ -707,6 +707,7 @@ impl ApiSubsystemDriver {
                     current_order: None,
                     state: VehicleState::Idle,
                     cargo: Vec::new(),
+                    packets: transport_world::cargo_packet::CargoPacketQueue::new(),
                     orders: order_list_id,
                     next_waypoint: None,
                 };
