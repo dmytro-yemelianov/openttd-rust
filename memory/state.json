@@ -391,6 +391,15 @@
   "known_gaps": [
     "`cargo fmt --all --check` reports pre-existing diffs (e.g. crates/transport-api/examples/terminal_sim.rs); CI does not run fmt.",
     "wasm-pack is not installed locally; web/pkg is rebuilt via wasm-bindgen.",
-    "PLAN.md phases 0-6 and specs/003 repair sequence are fully consumed; no written plan exists past Horizon 3."
+    "ARCHITECTURE: three pairs of duplicated implementations, all pre-existing. (1) Two tick loops - Simulator::tick() (transport-cli, transport-wasm, most tests) and the DCM Microkernel + drivers (transport-api, transport-orm, AI tests); Simulator::tick() does NOT run the kernel drivers. (2) Two command-dispatch sites - Simulator::process_command_unified and ApiSubsystemDriver::execute_command. (3) Cargo transfer in both LogisticsDriver and Simulator::handle_cargo_transfer. Every economy rule had to be wired into both members of each pair. Unifying them is the highest-value cleanup available.",
+    "transport-orm journal replay credits zero revenue on TransferCargo AND never drains vehicle.packets, while the Microkernel now does - so a save/reload does not match continuous execution, which violates safeguards section 1. Blocker for P2 snapshots.",
+    "Vehicles in snapshots written before 2026-09-13 deserialize purchase_price/running_cost_basis as 0; the accessors fall back to the world.engines lookup, so legacy Ships and RoadVehicles price correctly but legacy Trains and Aircraft keep their pre-fix numbers (zero resale, Money(1) running cost) for that vehicle's lifetime. A load-time migration belongs with P2 valuation work.",
+    "RoadVehicle purchase price still sources from world.engines by caller-supplied engine_id rather than the concrete RoadVehicleDef - same bug class as the aircraft/train mispricing fixed in P1, currently harmless because the values match.",
+    "transport-api PurchaseVehicle creates no RoadVehicleConsist for road vehicles (it does create TrainConsist for trains), so the kernel and AI paths cannot run road vehicles.",
+    "Train model selection is unreachable: only default_steam is ever built through any command path, so diesel and electric economics are untested.",
+    "StationConstruction is never recorded in the transport-cli ledger - transport-cli has no live command-dispatch channel (command_queue is dead code), so the CLI's printed net figure understates costs for any run that builds infrastructure.",
+    "transport-api/src/driver.rs still hand-rolls saturating_add ID allocators for BuildRoadStop/BuildAirport/BuildBridge/BuildTunnel/PurchaseAircraft instead of using the checked allocators on World; max-id based, so not the collision shape fixed in P1, but exposed to silent exhaustion at u32::MAX.",
+    "The Lean proofs in lean/src/Transport/Payment.lean are a hand-written mirror of transport-economy, not extracted from it. Six decide-proved theorems pin one exact value per transit-decay bucket plus the penalty clamp as a drift tripwire, but a change to the division ORDER in payment.rs would not be caught.",
+    "PLAN.md phases 0-6 and specs/003 are fully consumed; Horizon 4 P1 is complete and specced in docs/superpowers/specs/2026-09-13-horizon-4-economy-design.md. P2 (company finance lifecycle: calendar, loans, interest, statements, insolvency) is the next work package."
   ]
 }
