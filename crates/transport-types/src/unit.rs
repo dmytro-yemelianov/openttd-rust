@@ -230,7 +230,7 @@ impl SubAssign for Temperature {
 }
 
 /// Time in simulation ticks
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Ticks(pub u32);
 
 impl Ticks {

@@ -862,9 +862,60 @@ impl Simulator {
         // Step 5: Advance tick counter
         self.world.advance_tick();
 
-        // Step 6: Process monthly industry and town economic cycles
+        // Step 6: Charge periodic running costs, then process monthly
+        // industry and town economic cycles. Both are anchored to the same
+        // post-`advance_tick` period boundary (`tick > 0 && tick %
+        // TICKS_PER_MONTH == 0`) that the industry cycle already uses, so
+        // running costs land in step with the rest of the periodic economy
+        // rather than on some other arbitrary phase of the tick.
         if self.world.tick.0 % TICKS_PER_MONTH == 0 {
+            self.charge_running_costs();
             self.process_monthly_industry_cycle();
+        }
+    }
+
+    /// Periodic running costs for every vehicle in the world.
+    ///
+    /// Mirrors `EconomyDriver::execute_phase` (`drivers/economy.rs`), the
+    /// other live tick path (run through `Microkernel`, used by
+    /// transport-api, transport-orm and the AI driver): both call
+    /// `transport_economy::costs::running_cost` with the same inputs, so an
+    /// identical fleet is charged an identical amount regardless of which
+    /// path ticks it. Iterates vehicles sorted by ID -- never `HashMap`
+    /// order -- so the charge order is deterministic.
+    fn charge_running_costs(&mut self) {
+        if self.world.tick.0 == 0 {
+            return;
+        }
+
+        let mut vehicle_ids: Vec<VehicleID> = self.world.vehicles.keys().copied().collect();
+        vehicle_ids.sort_by_key(|v| v.0);
+
+        for vehicle_id in vehicle_ids {
+            let Some(vehicle) = self.world.vehicles.get(&vehicle_id) else {
+                continue;
+            };
+            let company_id = vehicle.company_id;
+            let engine_running_cost = self
+                .world
+                .engines
+                .get(&vehicle.engine_id)
+                .map(|e| e.running_cost)
+                .unwrap_or(Money::ZERO);
+            let age_periods = self
+                .world
+                .tick
+                .0
+                .saturating_sub(vehicle.built_at.0)
+                / transport_economy::tuning::TICKS_PER_PERIOD;
+
+            let amount =
+                transport_economy::costs::running_cost(vehicle.kind, engine_running_cost, age_periods);
+            if amount > Money::ZERO {
+                if let Some(company) = self.world.companies.get_mut(&company_id) {
+                    company.money = company.money.saturating_sub(amount);
+                }
+            }
         }
     }
 
@@ -1003,7 +1054,7 @@ impl Simulator {
                     Ok(id) => id,
                     Err(f) => return CommandResult::Failure(f),
                 };
-                let vehicle = Vehicle::new(
+                let mut vehicle = Vehicle::new(
                     vehicle_id,
                     *company_id,
                     *engine_id,
@@ -1011,6 +1062,7 @@ impl Simulator {
                     *position,
                     *order_list_id,
                 );
+                vehicle.built_at = self.world.tick;
                 self.world.vehicles.insert(vehicle_id, vehicle);
 
                 if *kind == transport_types::enum_::VehicleKind::Train {
@@ -2196,6 +2248,7 @@ impl Simulator {
                     packets: transport_world::cargo_packet::CargoPacketQueue::new(),
                     orders: order_list_id,
                     next_waypoint: None,
+                    built_at: self.world.tick,
                 };
 
                 self.world.order_lists.insert(order_list_id, Vec::new());

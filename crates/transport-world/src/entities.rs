@@ -1,7 +1,7 @@
 pub use crate::definitions::{GoodsEntry, Station};
 use serde::{Deserialize, Serialize};
 use transport_types::enum_::{VehicleKind, VehicleState};
-use transport_types::unit::{CargoAmount, Money};
+use transport_types::unit::{CargoAmount, Money, Ticks};
 use transport_types::{
     CargoType, CompanyID, EngineID, OrderIndex, OrderListID, TileIndex, VehicleID,
 };
@@ -61,6 +61,10 @@ pub struct Vehicle {
     pub orders: OrderListID,           // The order list this vehicle is following
     #[serde(default)]
     pub next_waypoint: Option<TileIndex>, // Next navigation waypoint planned by solvers
+    /// Tick at which this vehicle was purchased. Drives the running cost age
+    /// surcharge and, from P2, depreciation.
+    #[serde(default)]
+    pub built_at: Ticks,
 }
 
 impl Vehicle {
@@ -86,6 +90,7 @@ impl Vehicle {
             packets: crate::cargo_packet::CargoPacketQueue::new(),
             orders,
             next_waypoint: None,
+            built_at: Ticks::ZERO,
         }
     }
 }

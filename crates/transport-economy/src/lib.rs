@@ -8,6 +8,7 @@
 //! Arithmetic is integer or fixed-point only. Ratios are permille or basis
 //! points. Every coefficient lives in [`tuning`].
 
+pub mod costs;
 pub mod payment;
 pub mod tuning;
 

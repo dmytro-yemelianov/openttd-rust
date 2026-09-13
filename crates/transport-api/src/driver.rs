@@ -115,7 +115,7 @@ impl ApiSubsystemDriver {
                     return;
                 }
                 let vehicle_id = transport_types::VehicleID((ctx.world.vehicles.len() + 1) as u32);
-                let veh = Vehicle::new(
+                let mut veh = Vehicle::new(
                     vehicle_id,
                     *company_id,
                     *engine_id,
@@ -123,6 +123,7 @@ impl ApiSubsystemDriver {
                     *position,
                     *order_list_id,
                 );
+                veh.built_at = ctx.tick;
                 ctx.world.vehicles.insert(vehicle_id, veh);
                 self.event_ring.push(Event::VehiclePurchased {
                     vehicle_id,
@@ -710,6 +711,7 @@ impl ApiSubsystemDriver {
                     packets: transport_world::cargo_packet::CargoPacketQueue::new(),
                     orders: order_list_id,
                     next_waypoint: None,
+                    built_at: ctx.tick,
                 };
 
                 ctx.world.order_lists.insert(order_list_id, Vec::new());

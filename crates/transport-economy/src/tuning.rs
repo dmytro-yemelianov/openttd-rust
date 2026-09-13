@@ -42,3 +42,42 @@ pub const PERCENT_BASE: i64 = 100;
 
 /// Base for permille conversions. A unit base, NOT a tunable — see PERCENT_BASE.
 pub const PERMILLE_BASE: i64 = 1_000;
+
+/// Ticks in one economy period. Mirrors `transport_sim::TICKS_PER_MONTH`.
+/// P2 replaces this with a real calendar.
+pub const TICKS_PER_PERIOD: u32 = 100;
+
+/// Per-mode running cost multiplier, in permille of the engine's declared
+/// running cost per period. Aircraft are expensive to keep flying; ships are
+/// cheap to keep afloat.
+///
+/// Retuned down from the initially-suggested 1_000/700/900/1_800: a Task 3
+/// reviewer measured the ship-slice integration route (`EngineID(1)`,
+/// declared `running_cost` `Money(20)`, 4-tile hop) earning only `Money(23)`
+/// per delivery under the new revenue formula. At the original
+/// `RUNNING_COST_PERMILLE_SHIP = 900`, a *new* ship on that route already
+/// pays `Money(18)` per period against that `Money(23)` (a 22% margin), and
+/// a fully aged one (`RUNNING_COST_AGE_SURCHARGE_CAP_PERMILLE` = 2x) pays
+/// `Money(36)` -- which is *more* than the delivery earns whenever a
+/// low-throughput route manages only one such delivery per period. At these
+/// lower multipliers the same new ship pays `Money(7)` per period (a ~70%
+/// margin against `Money(23)`) and a fully aged one pays `Money(14)` (a
+/// ~39% margin) -- so an infrequently-served short-haul route stays
+/// profitable even late in a vehicle's life, while a busy, well-served route
+/// (`a_served_supply_chain_earns_its_operator_money`, ~Money(624) revenue
+/// over the same span) still pays its running costs many times over.
+pub const RUNNING_COST_PERMILLE_TRAIN: i64 = 400;
+pub const RUNNING_COST_PERMILLE_ROAD: i64 = 280;
+pub const RUNNING_COST_PERMILLE_SHIP: i64 = 350;
+pub const RUNNING_COST_PERMILLE_AIRCRAFT: i64 = 700;
+
+/// Extra running cost per period of age, in permille of the base cost.
+/// Old vehicles cost more to keep running.
+pub const RUNNING_COST_AGE_SURCHARGE_PERMILLE: i64 = 4;
+
+/// Ceiling on the age surcharge, in permille, so an ancient vehicle does not
+/// cost an unbounded amount.
+pub const RUNNING_COST_AGE_SURCHARGE_CAP_PERMILLE: i64 = 1_000;
+
+/// Running cost charged for a vehicle whose engine declares none.
+pub const MIN_RUNNING_COST: i64 = 1;
