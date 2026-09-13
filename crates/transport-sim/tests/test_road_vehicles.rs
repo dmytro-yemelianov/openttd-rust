@@ -1,12 +1,14 @@
-use transport_sim::{Command, CommandResult, CommandSuccess, Simulator, TICKS_PER_MONTH};
+use transport_sim::{Command, CommandFailure, CommandResult, CommandSuccess, Simulator, TICKS_PER_MONTH};
 use transport_types::enum_::{IndustryType, OrderType, VehicleKind};
 use transport_types::road::{RoadBits, RoadBorder, RoadStopType, RoadType};
 use transport_types::unit::{CargoAmount, Money};
-use transport_types::{CargoType, CompanyID, EngineID, IndustryID, TileIndex, TownID};
+use transport_types::{
+    CargoType, CompanyID, EngineID, IndustryID, RailType, StationID, TileIndex, Track, TownID,
+};
 use transport_world::industry::Industry;
 use transport_world::map::MapSize;
 use transport_world::town::Town;
-use transport_world::Company;
+use transport_world::{Company, Station};
 use transport_sim::solvers::road_path::{RoadPathResult, RoadPathSolver};
 
 fn unwrap_success(result: CommandResult) -> CommandSuccess {
@@ -457,4 +459,151 @@ fn test_freight_truck_cargo_delivery() {
         delivered_coal > 0,
         "Coal should have been delivered to destination truck bay"
     );
+}
+
+/// Regression for Task 7d, Defect 3: `Simulator::process_command_unified`'s
+/// `Command::BuildRoadStop` arm mutated a `Station` -- either appending the
+/// new tile to an existing nearby station's tile list, or allocating and
+/// inserting a brand-new `Station` -- BEFORE calling `Map::build_road_stop`
+/// to find out whether the placement was even valid. A placement that
+/// ultimately failed (wrong terrain under the tile) therefore still left
+/// that mutation behind, violating `memory/safeguards.md` section 4 ("Failed
+/// commands must mutate zero state"). Fixed by reordering so nothing is
+/// written to `self.world.stations` (or charged) until `Map::build_road_stop`
+/// confirms success.
+#[test]
+fn test_build_road_stop_rejected_placement_does_not_mutate_an_existing_station() {
+    let mut sim = Simulator::new(MapSize::new(32, 32));
+    let company_id = CompanyID(1);
+    sim.world.companies.insert(
+        company_id,
+        Company::new(company_id, "Rejected Stops Ltd".into(), Money(50_000), 0x00FF00),
+    );
+
+    // 1. Successfully build one road stop at (10, 10) -- default tile kind
+    // is Clear, one of `Map::build_road_stop`'s accepted kinds.
+    let r1 = unwrap_success(sim.process_command(Command::BuildRoadStop {
+        company_id,
+        tile: TileIndex::new(10, 10),
+        stop_type: RoadStopType::BusStop,
+    }));
+    let station_id = match r1 {
+        CommandSuccess::RoadStopBuilt { station_id, .. } => station_id,
+        other => panic!("Expected RoadStopBuilt, got {other:?}"),
+    };
+    let tiles_before = sim.world.stations[&station_id].tiles.clone();
+    let money_before = sim.world.companies[&company_id].money;
+    let station_count_before = sim.world.stations.len();
+
+    // 2. Lay rail track at an adjacent tile (11, 10) -- within the "nearby"
+    // dx<=2, dy<=2 radius of the existing station's tile, but `TileKind::Rail`
+    // is not one of `Map::build_road_stop`'s accepted kinds (Road, Clear,
+    // Grass), so the placement must fail.
+    sim.world
+        .map
+        .build_rail(TileIndex::new(11, 10), Track::X, RailType::Normal, Some(company_id))
+        .unwrap();
+
+    let result = sim.process_command(Command::BuildRoadStop {
+        company_id,
+        tile: TileIndex::new(11, 10),
+        stop_type: RoadStopType::BusStop,
+    });
+    assert!(
+        matches!(result, CommandResult::Failure(CommandFailure::InvalidPlacement(_))),
+        "expected an InvalidPlacement failure, got {result:?}"
+    );
+
+    // Nothing must have moved: no new station, the existing station's tile
+    // list untouched, the company's balance untouched, and the failing tile
+    // not registered anywhere.
+    assert_eq!(
+        sim.world.stations.len(),
+        station_count_before,
+        "a rejected placement must not create a new station entity"
+    );
+    assert_eq!(
+        sim.world.stations[&station_id].tiles, tiles_before,
+        "a rejected placement must not append the failing tile to an existing \
+         nearby station's tile list -- under the defect this mutation happened \
+         before `Map::build_road_stop` was even called, so it survived the \
+         later failure"
+    );
+    assert_eq!(
+        sim.world.companies[&company_id].money, money_before,
+        "a rejected BuildRoadStop must leave the company's balance EXACTLY unchanged"
+    );
+    assert!(
+        !sim.world.tile_to_station.contains_key(&TileIndex::new(11, 10)),
+        "the failing tile must not be registered in tile_to_station"
+    );
+}
+
+/// Regression for Task 7d, Defect 4: `Simulator::process_command_unified`'s
+/// `Command::BuildRoadStop` arm searched for an existing nearby station to
+/// attach to by iterating `self.world.stations` -- a `HashMap` -- and taking
+/// the FIRST match it encountered. `memory/safeguards.md` section 1
+/// explicitly forbids letting `HashMap` iteration order drive a simulation
+/// outcome: with several equally-"nearby" candidate stations, which one won
+/// depended on hash bucket layout, which differs between `HashMap` instances
+/// (`std`'s default hasher is randomly seeded per instance). Fixed by
+/// collecting every nearby candidate, sorting by `StationID`, and always
+/// picking the lowest.
+///
+/// To make this meaningful rather than accidentally passing: six candidate
+/// stations, all owned by the same company and all within the dx<=2/dy<=2
+/// "nearby" radius of the target tile, are given deliberately unsorted,
+/// non-contiguous `StationID`s (40, 3, 27, 11, 8, 19 -- the lowest, 3, is
+/// neither first nor last in this list). The entire scenario -- a fresh
+/// `Simulator`, and so a fresh `HashMap` with its own independently-seeded
+/// hasher -- is rebuilt from scratch across 40 trials. Under the buggy
+/// "first HashMap match" rule, at least one of those 40 independently-seeded
+/// hashers would be overwhelmingly likely to iterate the six candidates in
+/// an order that picks something other than `StationID(3)`; the fixed rule
+/// must pick `StationID(3)` on every single trial, because it no longer
+/// depends on iteration order at all.
+#[test]
+fn test_build_road_stop_attaches_to_the_same_nearby_station_across_many_fresh_hashmaps() {
+    let target_tile = TileIndex::new(20, 20);
+    let candidates: [(u32, TileIndex); 6] = [
+        (40, TileIndex::new(19, 19)),
+        (3, TileIndex::new(19, 20)),
+        (27, TileIndex::new(19, 21)),
+        (11, TileIndex::new(20, 19)),
+        (8, TileIndex::new(21, 19)),
+        (19, TileIndex::new(21, 21)),
+    ];
+    let lowest = StationID(3);
+
+    for trial in 0..40 {
+        let mut sim = Simulator::new(MapSize::new(32, 32));
+        let company_id = CompanyID(1);
+        sim.world.companies.insert(
+            company_id,
+            Company::new(company_id, "Determinism Co".into(), Money(50_000), 0x00FF00),
+        );
+
+        for &(id, tile) in &candidates {
+            let sid = StationID(id);
+            let mut station = Station::new(sid, format!("Candidate {id}"), vec![tile]);
+            station.company_id = Some(company_id);
+            sim.world.stations.insert(sid, station);
+        }
+
+        let result = sim.process_command(Command::BuildRoadStop {
+            company_id,
+            tile: target_tile,
+            stop_type: RoadStopType::BusStop,
+        });
+        let chosen = match result {
+            CommandResult::Success(CommandSuccess::RoadStopBuilt { station_id, .. }) => station_id,
+            other => panic!("trial {trial}: expected RoadStopBuilt, got {other:?}"),
+        };
+        assert_eq!(
+            chosen, lowest,
+            "trial {trial}: must deterministically attach to the lowest-StationID \
+             nearby candidate ({lowest:?}), not whichever station a HashMap \
+             happened to iterate first"
+        );
+    }
 }

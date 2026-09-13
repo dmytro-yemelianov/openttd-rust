@@ -587,6 +587,73 @@ impl World {
         }
         Ok(VehicleID(next_val))
     }
+
+    /// Generate the next CompanyID using checked arithmetic.
+    /// Never returns CompanyID::INVALID and never overwrites an existing company.
+    ///
+    /// Lives on `World` for the same reason as `next_vehicle_id_checked`:
+    /// reachable from `KernelContext::world` in
+    /// `ApiSubsystemDriver::execute_command` (`transport-api`), which
+    /// otherwise had no way to reach the checked allocator and allocated
+    /// `CompanyID` from `self.companies.len() + 1` instead (Task 7d). No
+    /// command removes a `Company` today, but a future bankruptcy command
+    /// would reuse that same length-based hole `SellVehicle` opened for
+    /// `VehicleID`, so this is fixed proactively.
+    pub fn next_company_id_checked(&self) -> Result<CompanyID, CompanyIdExhausted> {
+        let max_id = self.companies.keys().map(|id| id.0).max();
+        let next_val = match max_id {
+            None => 0,
+            Some(v) => v.checked_add(1).ok_or(CompanyIdExhausted::Exhausted)?,
+        };
+        if next_val == CompanyID::INVALID.0 {
+            return Err(CompanyIdExhausted::Exhausted);
+        }
+        Ok(CompanyID(next_val))
+    }
+
+    /// Generate the next StationID using checked arithmetic, derived from the
+    /// highest existing `StationID` rather than `self.stations.len()`.
+    ///
+    /// Lives on `World` for the same reason as `next_vehicle_id_checked`:
+    /// reachable from `KernelContext::world` in
+    /// `ApiSubsystemDriver::execute_command` (`transport-api`), which
+    /// otherwise had no way to reach the checked allocator and allocated
+    /// `StationID` from `self.stations.len() + 1` instead (Task 7d,
+    /// CRITICAL: `Command::DemolishAirport` removes stations from this same
+    /// map, so that length-based scheme could collide with, and silently
+    /// overwrite via `insert`, a still-live station).
+    pub fn next_station_id_checked(&self) -> Result<StationID, CommandFailure> {
+        let max_id = self.stations.keys().map(|id| id.0).max();
+        let next_val = match max_id {
+            None => 0,
+            Some(v) => v.checked_add(1).ok_or(CommandFailure::StationIdExhausted)?,
+        };
+        if next_val == StationID::INVALID.0 {
+            return Err(CommandFailure::StationIdExhausted);
+        }
+        Ok(StationID(next_val))
+    }
+
+    /// Generate the next OrderListID using checked arithmetic.
+    ///
+    /// Lives on `World` for the same reason as `next_vehicle_id_checked`:
+    /// reachable from `KernelContext::world` in
+    /// `ApiSubsystemDriver::execute_command` (`transport-api`), which
+    /// otherwise had no way to reach the checked allocator and allocated
+    /// `OrderListID` from `self.order_lists.len() + 1` instead (Task 7d).
+    pub fn next_order_list_id_checked(&self) -> Result<OrderListID, CommandFailure> {
+        let max_id = self.order_lists.keys().map(|id| id.0).max();
+        let next_val = match max_id {
+            None => 0,
+            Some(v) => v
+                .checked_add(1)
+                .ok_or(CommandFailure::OrderListIdExhausted)?,
+        };
+        if next_val == OrderListID::INVALID.0 {
+            return Err(CommandFailure::OrderListIdExhausted);
+        }
+        Ok(OrderListID(next_val))
+    }
 }
 
 /// Commands that can be issued to the simulation
@@ -951,7 +1018,7 @@ impl Simulator {
     /// Unsupported commands and failed commands mutate ZERO world state.
     pub fn process_command_unified(&mut self, command: &Command) -> CommandResult {
         match command {
-            Command::CreateCompany { name, money, color } => match self.next_company_id_checked() {
+            Command::CreateCompany { name, money, color } => match self.world.next_company_id_checked() {
                 Ok(id) => {
                     let company = Company::new(id, name.clone(), *money, *color);
                     self.world.companies.insert(id, company);
@@ -1017,7 +1084,7 @@ impl Simulator {
                         })
                     }
                 };
-                let station_id = match self.next_station_id_checked() {
+                let station_id = match self.world.next_station_id_checked() {
                     Ok(id) => id,
                     Err(f) => return CommandResult::Failure(f),
                 };
@@ -1207,7 +1274,7 @@ impl Simulator {
                 })
             }
             Command::CreateOrderList {} => {
-                let id = match self.next_order_list_id_checked() {
+                let id = match self.world.next_order_list_id_checked() {
                     Ok(id) => id,
                     Err(f) => return CommandResult::Failure(f),
                 };
@@ -1272,7 +1339,7 @@ impl Simulator {
                         return CommandResult::Failure(CommandFailure::OrderListNotFound(*source_id))
                     }
                 };
-                let new_id = match self.next_order_list_id_checked() {
+                let new_id = match self.world.next_order_list_id_checked() {
                     Ok(id) => id,
                     Err(f) => return CommandResult::Failure(f),
                 };
@@ -1541,18 +1608,27 @@ impl Simulator {
                 vehicle_id,
                 wagon_def,
             } => {
-                let company = match self.world.companies.get_mut(company_id) {
-                    Some(c) => c,
-                    None => {
-                        return CommandResult::Failure(CommandFailure::CompanyNotFound(*company_id))
-                    }
-                };
+                // Task 7d, Defect 2: validate the company AND the target
+                // consist exist before checking affordability or charging.
+                // The previous order debited `wagon_def.cost` first and only
+                // then confirmed `vehicle_id` names a live `TrainConsist`, so
+                // attaching a wagon to an unknown/non-train vehicle was a
+                // paid no-op -- a `Failure` that still mutated state, which
+                // `memory/safeguards.md` section 4 forbids.
+                if !self.world.companies.contains_key(company_id) {
+                    return CommandResult::Failure(CommandFailure::CompanyNotFound(*company_id));
+                }
+                if !self.world.train_consists.contains_key(vehicle_id) {
+                    return CommandResult::Failure(CommandFailure::VehicleNotFound(*vehicle_id));
+                }
+                let company = self.world.companies.get(company_id).unwrap();
                 if company.money.0 < wagon_def.cost.0 {
                     return CommandResult::Failure(CommandFailure::InsufficientFunds {
                         required: wagon_def.cost,
                         available: company.money,
                     });
                 }
+                let company = self.world.companies.get_mut(company_id).unwrap();
                 company.money = match company.money.sub_checked(wagon_def.cost) {
                     Ok(m) => m,
                     Err(_) => {
@@ -1562,12 +1638,7 @@ impl Simulator {
                         })
                     }
                 };
-                let consist = match self.world.train_consists.get_mut(vehicle_id) {
-                    Some(c) => c,
-                    None => {
-                        return CommandResult::Failure(CommandFailure::VehicleNotFound(*vehicle_id))
-                    }
-                };
+                let consist = self.world.train_consists.get_mut(vehicle_id).unwrap();
                 let (last_pos, last_track) = consist
                     .wagons
                     .last()
@@ -1659,7 +1730,7 @@ impl Simulator {
                 stop_type,
             } => {
                 let cost = Money(250);
-                let company = match self.world.companies.get_mut(company_id) {
+                let company = match self.world.companies.get(company_id) {
                     Some(c) => c,
                     None => {
                         return CommandResult::Failure(CommandFailure::CompanyNotFound(*company_id))
@@ -1672,56 +1743,69 @@ impl Simulator {
                     });
                 }
 
-                // Check for existing station nearby owned by company
-                let mut existing_station_id = None;
-                for (&sid, station) in &self.world.stations {
-                    if station.company_id == Some(*company_id) {
-                        for s_tile in &station.tiles {
-                            let dx = (s_tile.x as i32 - tile.x as i32).abs();
-                            let dy = (s_tile.y as i32 - tile.y as i32).abs();
-                            if dx <= 2 && dy <= 2 {
-                                existing_station_id = Some(sid);
-                                break;
-                            }
-                        }
-                    }
-                    if existing_station_id.is_some() {
-                        break;
-                    }
-                }
+                // Find every existing station owned by the company with a
+                // tile within range, and deterministically pick the lowest
+                // `StationID` among them (Task 7d, Defect 4:
+                // `memory/safeguards.md` section 1 forbids letting `HashMap`
+                // iteration order -- which varies between `HashMap`
+                // instances -- decide which station a new stop attaches to;
+                // this must produce the same answer as
+                // `ApiSubsystemDriver::execute_command`'s copy of this same
+                // search in `transport-api`).
+                let mut nearby_candidates: Vec<StationID> = self
+                    .world
+                    .stations
+                    .iter()
+                    .filter(|(_, station)| {
+                        station.company_id == Some(*company_id)
+                            && station.tiles.iter().any(|s_tile| {
+                                let dx = (s_tile.x as i32 - tile.x as i32).abs();
+                                let dy = (s_tile.y as i32 - tile.y as i32).abs();
+                                dx <= 2 && dy <= 2
+                            })
+                    })
+                    .map(|(&sid, _)| sid)
+                    .collect();
+                nearby_candidates.sort_by_key(|sid| sid.0);
+                let existing_station_id = nearby_candidates.first().copied();
 
-                let station_id = match existing_station_id {
-                    Some(sid) => {
-                        if let Some(st) = self.world.stations.get_mut(&sid) {
-                            if !st.tiles.contains(tile) {
-                                st.tiles.push(*tile);
-                            }
-                        }
-                        sid
-                    }
+                // Task 7d, Defect 3: nothing above this point writes to
+                // `self.world.stations` or `self.world.companies` -- not even
+                // for a brand-new station's id, which `next_station_id_checked`
+                // only computes, never allocates by side effect. Whether we
+                // attach to `existing_station_id` or need a fresh one is
+                // decided here, but the actual `Station` mutation/insertion is
+                // deferred until `Map::build_road_stop` below confirms the
+                // placement is valid, so a rejected placement (e.g. the tile
+                // is not Road/Clear/Grass) leaves every existing station's
+                // tile list untouched and creates no new station.
+                let (station_id, is_new_station) = match existing_station_id {
+                    Some(sid) => (sid, false),
                     None => {
-                        let sid = match self.next_station_id_checked() {
+                        let sid = match self.world.next_station_id_checked() {
                             Ok(id) => id,
                             Err(f) => return CommandResult::Failure(f),
                         };
-                        let stop_name = match stop_type {
-                            RoadStopType::BusStop => format!("Bus Stop #{}", sid.0),
-                            RoadStopType::TruckBay => format!("Truck Bay #{}", sid.0),
-                            _ => format!("Road Stop #{}", sid.0),
-                        };
-                        let mut station = Station::new(
-                            sid,
-                            stop_name,
-                            vec![*tile],
-                        );
-                        station.company_id = Some(*company_id);
-                        self.world.stations.insert(sid, station);
-                        sid
+                        (sid, true)
                     }
                 };
 
                 match self.world.map.build_road_stop(*tile, *stop_type, station_id, Some(*company_id)) {
                     Ok(()) => {
+                        if is_new_station {
+                            let stop_name = match stop_type {
+                                RoadStopType::BusStop => format!("Bus Stop #{}", station_id.0),
+                                RoadStopType::TruckBay => format!("Truck Bay #{}", station_id.0),
+                                _ => format!("Road Stop #{}", station_id.0),
+                            };
+                            let mut station = Station::new(station_id, stop_name, vec![*tile]);
+                            station.company_id = Some(*company_id);
+                            self.world.stations.insert(station_id, station);
+                        } else if let Some(st) = self.world.stations.get_mut(&station_id) {
+                            if !st.tiles.contains(tile) {
+                                st.tiles.push(*tile);
+                            }
+                        }
                         self.world.tile_to_station.insert(*tile, station_id);
                         let company = self.world.companies.get_mut(company_id).unwrap();
                         company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
@@ -2188,7 +2272,7 @@ impl Simulator {
                     Ok(id) => id,
                     Err(f) => return CommandResult::Failure(f),
                 };
-                let station_id = match self.next_station_id_checked() {
+                let station_id = match self.world.next_station_id_checked() {
                     Ok(id) => id,
                     Err(f) => return CommandResult::Failure(f),
                 };
@@ -2328,7 +2412,7 @@ impl Simulator {
                     Ok(id) => id,
                     Err(f) => return CommandResult::Failure(f),
                 };
-                let order_list_id = match self.next_order_list_id_checked() {
+                let order_list_id = match self.world.next_order_list_id_checked() {
                     Ok(id) => id,
                     Err(f) => return CommandResult::Failure(f),
                 };
@@ -2384,48 +2468,6 @@ impl Simulator {
         }
     }
 
-    /// Generate the next CompanyID using checked arithmetic.
-    /// Never returns CompanyID::INVALID and never overwrites an existing company.
-    pub fn next_company_id_checked(&self) -> Result<CompanyID, CompanyIdExhausted> {
-        let max_id = self.world.companies.keys().map(|id| id.0).max();
-        let next_val = match max_id {
-            None => 0,
-            Some(v) => v.checked_add(1).ok_or(CompanyIdExhausted::Exhausted)?,
-        };
-        if next_val == CompanyID::INVALID.0 {
-            return Err(CompanyIdExhausted::Exhausted);
-        }
-        Ok(CompanyID(next_val))
-    }
-
-    /// Generate the next StationID using checked arithmetic.
-    pub fn next_station_id_checked(&self) -> Result<StationID, CommandFailure> {
-        let max_id = self.world.stations.keys().map(|id| id.0).max();
-        let next_val = match max_id {
-            None => 0,
-            Some(v) => v.checked_add(1).ok_or(CommandFailure::StationIdExhausted)?,
-        };
-        if next_val == StationID::INVALID.0 {
-            return Err(CommandFailure::StationIdExhausted);
-        }
-        Ok(StationID(next_val))
-    }
-
-    /// Generate the next OrderListID using checked arithmetic.
-    pub fn next_order_list_id_checked(&self) -> Result<OrderListID, CommandFailure> {
-        let max_id = self.world.order_lists.keys().map(|id| id.0).max();
-        let next_val = match max_id {
-            None => 0,
-            Some(v) => v
-                .checked_add(1)
-                .ok_or(CommandFailure::OrderListIdExhausted)?,
-        };
-        if next_val == OrderListID::INVALID.0 {
-            return Err(CommandFailure::OrderListIdExhausted);
-        }
-        Ok(OrderListID(next_val))
-    }
-
     /// Generate the next BridgeID using checked arithmetic.
     pub fn next_bridge_id_checked(&self) -> Result<BridgeID, CommandFailure> {
         let max_id = self.world.bridges.keys().map(|id| id.0).max();
@@ -2467,7 +2509,7 @@ impl Simulator {
 
     #[deprecated(note = "Use next_company_id_checked instead to avoid ID exhaustion issues")]
     pub fn next_company_id(&mut self) -> CompanyID {
-        self.next_company_id_checked().unwrap_or(CompanyID(0))
+        self.world.next_company_id_checked().unwrap_or(CompanyID(0))
     }
 
     /// Advance flight state machine for an aircraft vehicle

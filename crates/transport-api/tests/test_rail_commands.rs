@@ -37,6 +37,16 @@ fn test_rail_commands_api_driver_integration() {
     kernel.tick().unwrap();
     let (events, _) = consumer.drain_available();
     assert_eq!(events.len(), 1);
+    // Allocated by `World::next_company_id_checked` (Task 7d) from the
+    // highest existing `CompanyID`, i.e. `CompanyID(0)` in an empty world --
+    // NOT the `CompanyID(1)` used above purely to route/authorize the
+    // command.
+    let company_id = *kernel
+        .world
+        .companies
+        .keys()
+        .next()
+        .expect("company must exist");
 
     // 2. Build Rail tracks
     let tile_a = TileIndex::new(5, 5);

@@ -3,8 +3,8 @@ use transport_sim::kernel::{DriverError, KernelContext, Phase, SubsystemDriver};
 use transport_sim::Command;
 use transport_types::enum_::VehicleState;
 use transport_types::{
-    CapabilityToken, CompanyID, Money, OrderListID, ServiceId, ServicePriority, StationID,
-    TileIndex, VehicleID,
+    CapabilityToken, Money, OrderListID, ServiceId, ServicePriority, StationID, TileIndex,
+    VehicleID,
 };
 use transport_world::definitions::Station;
 use transport_world::entities::{Company, Vehicle};
@@ -66,7 +66,17 @@ impl ApiSubsystemDriver {
     fn execute_command(&self, command: &Command, ctx: &mut KernelContext) {
         match command {
             Command::CreateCompany { name, money, color } => {
-                let id = CompanyID((ctx.world.companies.len() + 1) as u32);
+                // Allocated from the highest existing `CompanyID`, not
+                // `self.companies.len()`: no command removes a company
+                // today, but a future bankruptcy command would, and a
+                // length-based id would then collide with (and silently
+                // overwrite via `insert`) a still-live company -- the same
+                // bug class fixed for `VehicleID` and `StationID` below
+                // (Task 7d).
+                let id = match ctx.world.next_company_id_checked() {
+                    Ok(id) => id,
+                    Err(_) => return,
+                };
                 let company = Company::new(id, name.clone(), *money, *color);
                 ctx.world.companies.insert(id, company);
                 self.event_ring.push(Event::CompanyCreated {
@@ -120,7 +130,18 @@ impl ApiSubsystemDriver {
                 }
                 company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
 
-                let station_id = transport_types::StationID((ctx.world.stations.len() + 1) as u32);
+                // CRITICAL (Task 7d, Defect 1): allocated from the highest
+                // existing `StationID` via the same checked allocator
+                // `Simulator::process_command_unified`'s `BuildStation` arm
+                // already used, not `self.stations.len()`.
+                // `Command::DemolishAirport` (below) removes a station from
+                // this very same `world.stations` map, so a length-based
+                // scheme could recompute an id that collides with -- and
+                // silently overwrites via `insert` -- a still-live station.
+                let station_id = match ctx.world.next_station_id_checked() {
+                    Ok(id) => id,
+                    Err(_) => return,
+                };
                 let mut st = Station::new(station_id, name.clone(), tiles.clone());
                 st.company_id = Some(*company_id);
 
@@ -202,6 +223,38 @@ impl ApiSubsystemDriver {
                 );
                 veh.built_at = ctx.tick;
                 ctx.world.vehicles.insert(vehicle_id, veh);
+
+                // Task 7d, Defect 5: mirrors
+                // `Simulator::process_command_unified`'s `PurchaseVehicle` arm
+                // exactly -- a `Train` purchase must populate
+                // `world.train_consists`, seeded from the rail track under
+                // the spawn tile (falling back to `Track::X` when there is
+                // none). This path previously never did, silently leaving a
+                // `Vehicle` with no matching `TrainConsist`.
+                if *kind == transport_types::enum_::VehicleKind::Train {
+                    let track = ctx
+                        .world
+                        .map
+                        .get_rail_tracks(*position)
+                        .map(|tb| {
+                            if tb.contains(transport_types::Track::X) {
+                                transport_types::Track::X
+                            } else if tb.contains(transport_types::Track::Y) {
+                                transport_types::Track::Y
+                            } else {
+                                transport_types::Track::X
+                            }
+                        })
+                        .unwrap_or(transport_types::Track::X);
+                    let consist = transport_world::train::TrainConsist::new(
+                        vehicle_id,
+                        transport_world::train::TrainEngineDef::default_steam(),
+                        *position,
+                        track,
+                    );
+                    ctx.world.train_consists.insert(vehicle_id, consist);
+                }
+
                 self.event_ring.push(Event::VehiclePurchased {
                     vehicle_id,
                     company_id: *company_id,
@@ -257,7 +310,15 @@ impl ApiSubsystemDriver {
                 }
             }
             Command::CreateOrderList {} => {
-                let id = transport_types::OrderListID((ctx.world.order_lists.len() + 1) as u32);
+                // No command removes an `OrderList` today, but allocated via
+                // the checked, max-id-based allocator rather than
+                // `self.order_lists.len()` anyway, for the same reason as
+                // `CompanyID` above (Task 7d): a length-based scheme is a
+                // latent collision waiting for the first command that does.
+                let id = match ctx.world.next_order_list_id_checked() {
+                    Ok(id) => id,
+                    Err(_) => return,
+                };
                 ctx.world.order_lists.insert(id, Vec::new());
             }
             Command::AddOrderToList {
@@ -280,7 +341,10 @@ impl ApiSubsystemDriver {
             }
             Command::CloneOrderList { source_id } => {
                 if let Some(source_list) = ctx.world.order_lists.get(source_id).cloned() {
-                    let id = transport_types::OrderListID((ctx.world.order_lists.len() + 1) as u32);
+                    let id = match ctx.world.next_order_list_id_checked() {
+                        Ok(id) => id,
+                        Err(_) => return,
+                    };
                     ctx.world.order_lists.insert(id, source_list);
                 }
             }
@@ -571,22 +635,31 @@ impl ApiSubsystemDriver {
                 }
                 company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
 
-                let mut existing_station_id = None;
-                for (&sid, station) in &ctx.world.stations {
-                    if station.company_id == Some(*company_id) {
-                        for s_tile in &station.tiles {
-                            let dx = (s_tile.x as i32 - tile.x as i32).abs();
-                            let dy = (s_tile.y as i32 - tile.y as i32).abs();
-                            if dx <= 2 && dy <= 2 {
-                                existing_station_id = Some(sid);
-                                break;
-                            }
-                        }
-                    }
-                    if existing_station_id.is_some() {
-                        break;
-                    }
-                }
+                // Find every existing station owned by the company with a
+                // tile within range, and deterministically pick the lowest
+                // `StationID` among them (Task 7d, Defect 4:
+                // `memory/safeguards.md` section 1 forbids letting `HashMap`
+                // iteration order -- which varies between `HashMap`
+                // instances -- decide which station a new stop attaches to;
+                // this must produce the same answer as
+                // `Simulator::process_command_unified`'s copy of this same
+                // search in `transport-sim`).
+                let mut nearby_candidates: Vec<StationID> = ctx
+                    .world
+                    .stations
+                    .iter()
+                    .filter(|(_, station)| {
+                        station.company_id == Some(*company_id)
+                            && station.tiles.iter().any(|s_tile| {
+                                let dx = (s_tile.x as i32 - tile.x as i32).abs();
+                                let dy = (s_tile.y as i32 - tile.y as i32).abs();
+                                dx <= 2 && dy <= 2
+                            })
+                    })
+                    .map(|(&sid, _)| sid)
+                    .collect();
+                nearby_candidates.sort_by_key(|sid| sid.0);
+                let existing_station_id = nearby_candidates.first().copied();
                 let station_id = match existing_station_id {
                     Some(sid) => sid,
                     None => {
