@@ -8,7 +8,8 @@ use transport_sim::kernel::Microkernel;
 use transport_sim::{Command, CommandResult, Simulator};
 use transport_types::{
     AirportType, BridgeType, CapabilityToken, CargoAmount, CargoType, CompanyID, EngineID, Money,
-    OrderListID, StationID, Ticks, TileIndex, TileKind, TransportMode, VehicleID,
+    OrderListID, RailType, RoadBits, RoadType, StationID, Ticks, TileIndex, TileKind,
+    TransportMode, Track, VehicleID,
 };
 use transport_world::map::{Map, MapSize};
 use transport_world::Company;
@@ -982,4 +983,657 @@ fn a_broke_company_cannot_build_anything_via_the_microkernel_path() {
     assert!(kernel.world.tile_to_tunnel.is_empty());
     assert!(kernel.world.tile_to_airport.is_empty());
     assert_eq!(kernel.world.companies[&company_id].money, Money(1));
+}
+
+// ---------------------------------------------------------------------------
+// Task 7b: `BuildRail`, `BuildRoad`, `BuildStation` and `PurchaseVehicle` were
+// the last four commands executing for free through
+// `ApiSubsystemDriver::execute_command` -- `Simulator::process_command_unified`
+// already charged all four. Each command gets three tests below: a "charges
+// the hand-computed cost" test (pinned to a literal, not a recomputation of
+// the cost function), a "broke company changes nothing" test, and a
+// "Simulator and the microkernel agree" parity test, mirroring the pattern
+// Task 7 used for `BuildBridge`/`BuildTunnel`/`BuildAirport` above.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn build_rail_charges_the_hand_computed_cost_via_microkernel() {
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let company_id = CompanyID(1);
+    command_queue.submit(
+        1,
+        company_id,
+        Command::CreateCompany {
+            name: "Rail Co".into(),
+            money: Money(1_000),
+            color: 0x00FF00,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    let tile = TileIndex::new(5, 5);
+    command_queue.submit(
+        2,
+        company_id,
+        Command::BuildRail {
+            company_id,
+            tile,
+            track: Track::X,
+            rail_type: RailType::Normal,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(
+        kernel.world.map.get(tile).unwrap().base.kind,
+        TileKind::Rail,
+        "rail must actually have been built"
+    );
+    // COST_RAIL_TILE = 100 (transport-economy/src/tuning.rs).
+    assert_eq!(
+        kernel.world.companies[&company_id].money,
+        Money(900),
+        "BuildRail must charge exactly COST_RAIL_TILE (100) via the microkernel path"
+    );
+}
+
+#[test]
+fn build_rail_rejected_when_broke_and_changes_nothing_via_microkernel() {
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let company_id = CompanyID(1);
+    command_queue.submit(
+        1,
+        company_id,
+        Command::CreateCompany {
+            name: "Penniless Rail Co".into(),
+            money: Money(1),
+            color: 0x00FF00,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    let tile = TileIndex::new(5, 5);
+    command_queue.submit(
+        2,
+        company_id,
+        Command::BuildRail {
+            company_id,
+            tile,
+            track: Track::X,
+            rail_type: RailType::Normal,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(
+        kernel.world.map.get(tile).unwrap().base.kind,
+        TileKind::Clear,
+        "an unaffordable BuildRail must not touch the map"
+    );
+    assert_eq!(kernel.world.companies[&company_id].money, Money(1));
+}
+
+#[test]
+fn build_rail_charges_the_same_amount_via_simulator_and_microkernel() {
+    let starting_money = Money(10_000);
+
+    let mut sim = Simulator::new(MapSize::new(20, 20));
+    let sim_company = CompanyID(1);
+    sim.world.companies.insert(
+        sim_company,
+        Company::new(sim_company, "Sim Co".into(), starting_money, 0x0000FF),
+    );
+    let sim_result = sim.process_command(Command::BuildRail {
+        company_id: sim_company,
+        tile: TileIndex::new(5, 5),
+        track: Track::X,
+        rail_type: RailType::Normal,
+    });
+    assert!(
+        matches!(sim_result, CommandResult::Success(_)),
+        "got {sim_result:?}"
+    );
+    let sim_cost = starting_money.saturating_sub(sim.world.companies[&sim_company].money);
+
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let api_company = CompanyID(1);
+    command_queue.submit(
+        1,
+        api_company,
+        Command::CreateCompany {
+            name: "Api Co".into(),
+            money: starting_money,
+            color: 0x0000FF,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    command_queue.submit(
+        2,
+        api_company,
+        Command::BuildRail {
+            company_id: api_company,
+            tile: TileIndex::new(5, 5),
+            track: Track::X,
+            rail_type: RailType::Normal,
+        },
+        CapabilityToken::Company(api_company),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(
+        kernel.world.map.get(TileIndex::new(5, 5)).unwrap().base.kind,
+        TileKind::Rail,
+        "microkernel path must have actually built the rail"
+    );
+    let api_cost = starting_money.saturating_sub(kernel.world.companies[&api_company].money);
+
+    assert!(api_cost > Money::ZERO, "microkernel path must not build for free");
+    assert_eq!(
+        sim_cost, api_cost,
+        "Simulator and the microkernel driver must charge the same rail cost"
+    );
+    assert_eq!(sim_cost, construction_cost(ConstructionKind::RailTile));
+}
+
+#[test]
+fn build_road_charges_the_hand_computed_cost_via_microkernel() {
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let company_id = CompanyID(1);
+    command_queue.submit(
+        1,
+        company_id,
+        Command::CreateCompany {
+            name: "Road Co".into(),
+            money: Money(1_000),
+            color: 0x00FF00,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    let tile = TileIndex::new(6, 6);
+    command_queue.submit(
+        2,
+        company_id,
+        Command::BuildRoad {
+            company_id,
+            tile,
+            road_bits: RoadBits::X,
+            road_type: RoadType::Standard,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(
+        kernel.world.map.get(tile).unwrap().base.kind,
+        TileKind::Road,
+        "road must actually have been built"
+    );
+    // COST_ROAD_TILE = 50, RoadBits::X has 2 bits set (NW+SE) => 50 * 2 = 100.
+    assert_eq!(
+        kernel.world.companies[&company_id].money,
+        Money(900),
+        "BuildRoad must charge exactly COST_ROAD_TILE * bit-count (50 * 2 = 100) via the microkernel path"
+    );
+}
+
+#[test]
+fn build_road_rejected_when_broke_and_changes_nothing_via_microkernel() {
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let company_id = CompanyID(1);
+    command_queue.submit(
+        1,
+        company_id,
+        Command::CreateCompany {
+            name: "Penniless Road Co".into(),
+            money: Money(1),
+            color: 0x00FF00,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    let tile = TileIndex::new(6, 6);
+    command_queue.submit(
+        2,
+        company_id,
+        Command::BuildRoad {
+            company_id,
+            tile,
+            road_bits: RoadBits::X,
+            road_type: RoadType::Standard,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(
+        kernel.world.map.get(tile).unwrap().base.kind,
+        TileKind::Clear,
+        "an unaffordable BuildRoad must not touch the map"
+    );
+    assert_eq!(kernel.world.companies[&company_id].money, Money(1));
+}
+
+#[test]
+fn build_road_charges_the_same_amount_via_simulator_and_microkernel() {
+    let starting_money = Money(10_000);
+
+    let mut sim = Simulator::new(MapSize::new(20, 20));
+    let sim_company = CompanyID(1);
+    sim.world.companies.insert(
+        sim_company,
+        Company::new(sim_company, "Sim Co".into(), starting_money, 0x0000FF),
+    );
+    let sim_result = sim.process_command(Command::BuildRoad {
+        company_id: sim_company,
+        tile: TileIndex::new(6, 6),
+        road_bits: RoadBits::X,
+        road_type: RoadType::Standard,
+    });
+    assert!(
+        matches!(sim_result, CommandResult::Success(_)),
+        "got {sim_result:?}"
+    );
+    let sim_cost = starting_money.saturating_sub(sim.world.companies[&sim_company].money);
+
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let api_company = CompanyID(1);
+    command_queue.submit(
+        1,
+        api_company,
+        Command::CreateCompany {
+            name: "Api Co".into(),
+            money: starting_money,
+            color: 0x0000FF,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    command_queue.submit(
+        2,
+        api_company,
+        Command::BuildRoad {
+            company_id: api_company,
+            tile: TileIndex::new(6, 6),
+            road_bits: RoadBits::X,
+            road_type: RoadType::Standard,
+        },
+        CapabilityToken::Company(api_company),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(
+        kernel.world.map.get(TileIndex::new(6, 6)).unwrap().base.kind,
+        TileKind::Road,
+        "microkernel path must have actually built the road"
+    );
+    let api_cost = starting_money.saturating_sub(kernel.world.companies[&api_company].money);
+
+    assert!(api_cost > Money::ZERO, "microkernel path must not build for free");
+    assert_eq!(
+        sim_cost, api_cost,
+        "Simulator and the microkernel driver must charge the same road cost"
+    );
+    assert_eq!(
+        sim_cost,
+        Money(construction_cost(ConstructionKind::RoadTile).0.saturating_mul(RoadBits::X.count() as i64))
+    );
+}
+
+#[test]
+fn build_station_charges_the_hand_computed_cost_via_microkernel() {
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let company_id = CompanyID(1);
+    command_queue.submit(
+        1,
+        company_id,
+        Command::CreateCompany {
+            name: "Station Co".into(),
+            money: Money(10_000),
+            color: 0x00FF00,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    // Two tiles: a multi-tile station must cost proportionally more.
+    let tiles = vec![TileIndex::new(2, 2), TileIndex::new(3, 2)];
+    command_queue.submit(
+        2,
+        company_id,
+        Command::BuildStation {
+            company_id,
+            name: "Central".into(),
+            tiles: tiles.clone(),
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(kernel.world.stations.len(), 1, "station must actually have been built");
+    // COST_STATION = 1000, 2 tiles => 1000 * 2 = 2000.
+    assert_eq!(
+        kernel.world.companies[&company_id].money,
+        Money(8_000),
+        "BuildStation must charge exactly COST_STATION * tile-count (1000 * 2 = 2000) via the microkernel path"
+    );
+}
+
+#[test]
+fn build_station_rejected_when_broke_and_changes_nothing_via_microkernel() {
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let company_id = CompanyID(1);
+    command_queue.submit(
+        1,
+        company_id,
+        Command::CreateCompany {
+            name: "Penniless Station Co".into(),
+            money: Money(1),
+            color: 0x00FF00,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    let tiles = vec![TileIndex::new(2, 2)];
+    command_queue.submit(
+        2,
+        company_id,
+        Command::BuildStation {
+            company_id,
+            name: "Central".into(),
+            tiles,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert!(kernel.world.stations.is_empty(), "an unaffordable BuildStation must not create a station");
+    assert!(kernel.world.tile_to_station.is_empty());
+    assert_eq!(kernel.world.companies[&company_id].money, Money(1));
+}
+
+#[test]
+fn build_station_charges_the_same_amount_via_simulator_and_microkernel() {
+    let starting_money = Money(10_000);
+    let tiles = vec![TileIndex::new(2, 2), TileIndex::new(3, 2)];
+
+    let mut sim = Simulator::new(MapSize::new(20, 20));
+    let sim_company = CompanyID(1);
+    sim.world.companies.insert(
+        sim_company,
+        Company::new(sim_company, "Sim Co".into(), starting_money, 0x0000FF),
+    );
+    let sim_result = sim.process_command(Command::BuildStation {
+        company_id: sim_company,
+        name: "Central".into(),
+        tiles: tiles.clone(),
+    });
+    assert!(
+        matches!(sim_result, CommandResult::Success(_)),
+        "got {sim_result:?}"
+    );
+    let sim_cost = starting_money.saturating_sub(sim.world.companies[&sim_company].money);
+
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let api_company = CompanyID(1);
+    command_queue.submit(
+        1,
+        api_company,
+        Command::CreateCompany {
+            name: "Api Co".into(),
+            money: starting_money,
+            color: 0x0000FF,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    command_queue.submit(
+        2,
+        api_company,
+        Command::BuildStation {
+            company_id: api_company,
+            name: "Central".into(),
+            tiles,
+        },
+        CapabilityToken::Company(api_company),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(
+        kernel.world.stations.len(),
+        1,
+        "microkernel path must have actually built the station"
+    );
+    let api_cost = starting_money.saturating_sub(kernel.world.companies[&api_company].money);
+
+    assert!(api_cost > Money::ZERO, "microkernel path must not build for free");
+    assert_eq!(
+        sim_cost, api_cost,
+        "Simulator and the microkernel driver must charge the same station cost"
+    );
+    assert_eq!(
+        sim_cost,
+        Money(construction_cost(ConstructionKind::Station).0.saturating_mul(2))
+    );
+}
+
+#[test]
+fn purchase_vehicle_charges_the_hand_computed_cost_via_microkernel() {
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let company_id = CompanyID(1);
+    command_queue.submit(
+        1,
+        company_id,
+        Command::CreateCompany {
+            name: "Fleet Co".into(),
+            money: Money(10_000),
+            color: 0x00FF00,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    let orders_id = OrderListID(1);
+    kernel.world.order_lists.insert(orders_id, Vec::new());
+
+    command_queue.submit(
+        2,
+        company_id,
+        Command::PurchaseVehicle {
+            company_id,
+            engine_id: EngineID(1),
+            kind: transport_types::enum_::VehicleKind::Ship,
+            position: TileIndex::new(3, 5),
+            order_list_id: orders_id,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(kernel.world.vehicles.len(), 1, "vehicle must actually have been purchased");
+    // EngineID(1) ("Coastal Cargo Vessel", seeded by `World::new`) costs Money(5000).
+    assert_eq!(
+        kernel.world.companies[&company_id].money,
+        Money(5_000),
+        "PurchaseVehicle must charge exactly the engine's cost (5000) via the microkernel path"
+    );
+}
+
+#[test]
+fn purchase_vehicle_rejected_when_broke_and_changes_nothing_via_microkernel() {
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let company_id = CompanyID(1);
+    command_queue.submit(
+        1,
+        company_id,
+        Command::CreateCompany {
+            name: "Penniless Fleet Co".into(),
+            money: Money(1),
+            color: 0x00FF00,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    let orders_id = OrderListID(1);
+    kernel.world.order_lists.insert(orders_id, Vec::new());
+
+    command_queue.submit(
+        2,
+        company_id,
+        Command::PurchaseVehicle {
+            company_id,
+            engine_id: EngineID(1),
+            kind: transport_types::enum_::VehicleKind::Ship,
+            position: TileIndex::new(3, 5),
+            order_list_id: orders_id,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert!(kernel.world.vehicles.is_empty(), "an unaffordable PurchaseVehicle must not create a vehicle");
+    assert_eq!(kernel.world.companies[&company_id].money, Money(1));
+}
+
+#[test]
+fn purchase_vehicle_charges_the_same_amount_via_simulator_and_microkernel() {
+    let starting_money = Money(10_000);
+
+    let mut sim = Simulator::new(MapSize::new(20, 20));
+    let sim_company = CompanyID(1);
+    sim.world.companies.insert(
+        sim_company,
+        Company::new(sim_company, "Sim Co".into(), starting_money, 0x0000FF),
+    );
+    let sim_orders_id = OrderListID(1);
+    sim.world.order_lists.insert(sim_orders_id, Vec::new());
+    let sim_result = sim.process_command(Command::PurchaseVehicle {
+        company_id: sim_company,
+        engine_id: EngineID(1),
+        kind: transport_types::enum_::VehicleKind::Ship,
+        position: TileIndex::new(3, 5),
+        order_list_id: sim_orders_id,
+    });
+    assert!(
+        matches!(sim_result, CommandResult::Success(_)),
+        "got {sim_result:?}"
+    );
+    let sim_cost = starting_money.saturating_sub(sim.world.companies[&sim_company].money);
+
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let api_company = CompanyID(1);
+    command_queue.submit(
+        1,
+        api_company,
+        Command::CreateCompany {
+            name: "Api Co".into(),
+            money: starting_money,
+            color: 0x0000FF,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    let api_orders_id = OrderListID(1);
+    kernel.world.order_lists.insert(api_orders_id, Vec::new());
+
+    command_queue.submit(
+        2,
+        api_company,
+        Command::PurchaseVehicle {
+            company_id: api_company,
+            engine_id: EngineID(1),
+            kind: transport_types::enum_::VehicleKind::Ship,
+            position: TileIndex::new(3, 5),
+            order_list_id: api_orders_id,
+        },
+        CapabilityToken::Company(api_company),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(
+        kernel.world.vehicles.len(),
+        1,
+        "microkernel path must have actually purchased the vehicle"
+    );
+    let api_cost = starting_money.saturating_sub(kernel.world.companies[&api_company].money);
+
+    assert!(api_cost > Money::ZERO, "microkernel path must not purchase for free");
+    assert_eq!(
+        sim_cost, api_cost,
+        "Simulator and the microkernel driver must charge the same vehicle purchase cost"
+    );
+    assert_eq!(sim_cost, Money(5_000));
 }

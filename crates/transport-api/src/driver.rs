@@ -85,6 +85,26 @@ impl ApiSubsystemDriver {
                 if !ctx.world.companies.contains_key(company_id) || tiles.is_empty() {
                     return;
                 }
+                // Same per-tile cost, same no-mutation-on-failure guarantee as
+                // `Simulator::process_command_unified`'s `BuildStation` arm;
+                // see the matching comment on `BuildBridge` in this file for
+                // why this path discards rather than returns a typed failure.
+                let cost = Money(
+                    transport_economy::costs::construction_cost(
+                        transport_economy::costs::ConstructionKind::Station,
+                    )
+                    .0
+                    .saturating_mul(tiles.len() as i64),
+                );
+                let company = match ctx.world.companies.get_mut(company_id) {
+                    Some(c) => c,
+                    None => return,
+                };
+                if company.money.0 < cost.0 {
+                    return;
+                }
+                company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
+
                 let station_id = transport_types::StationID((ctx.world.stations.len() + 1) as u32);
                 let mut st = Station::new(station_id, name.clone(), tiles.clone());
                 st.company_id = Some(*company_id);
@@ -114,6 +134,30 @@ impl ApiSubsystemDriver {
                 if !ctx.world.companies.contains_key(company_id) {
                     return;
                 }
+                // Same cost derivation, same no-mutation-on-failure guarantee
+                // as `Simulator::process_command_unified`'s `PurchaseVehicle`
+                // arm: the engine's declared `cost`, falling back to
+                // `Money(5000)` if the engine is unknown -- NOT a
+                // construction constant. See the matching comment on
+                // `BuildBridge` in this file for why this path discards
+                // rather than returns a typed failure.
+                let cost = ctx
+                    .world
+                    .engines
+                    .get(engine_id)
+                    .map(|e| e.cost)
+                    .unwrap_or(Money(5000));
+                let company = match ctx.world.companies.get_mut(company_id) {
+                    Some(c) => c,
+                    None => return,
+                };
+                if company.money.0 < cost.0 {
+                    return;
+                }
+                company.money = match company.money.sub_checked(cost) {
+                    Ok(m) => m,
+                    Err(_) => return,
+                };
                 // Allocated from the highest existing `VehicleID`, not
                 // `self.vehicles.len()`: `SellVehicle` (Task 5) can shrink
                 // that count, so a length-based ID would collide with (and
@@ -257,12 +301,34 @@ impl ApiSubsystemDriver {
                 if !ctx.world.companies.contains_key(company_id) {
                     return;
                 }
+                // Same cost, same no-mutation-on-failure guarantee as
+                // `Simulator::process_command_unified`'s `BuildRail` arm: the
+                // affordability check happens before attempting the mutation,
+                // but the charge itself is only applied once `build_rail`
+                // actually succeeds (an occupied/invalid tile must not be
+                // charged for). See the matching comment on `BuildBridge` in
+                // this file for why this path discards rather than returns a
+                // typed failure.
+                let cost = transport_economy::costs::construction_cost(
+                    transport_economy::costs::ConstructionKind::RailTile,
+                );
+                let can_afford = ctx
+                    .world
+                    .companies
+                    .get(company_id)
+                    .map(|c| c.money.0 >= cost.0)
+                    .unwrap_or(false);
+                if !can_afford {
+                    return;
+                }
                 if ctx
                     .world
                     .map
                     .build_rail(*tile, *track, *rail_type, Some(*company_id))
                     .is_ok()
                 {
+                    let company = ctx.world.companies.get_mut(company_id).unwrap();
+                    company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
                     self.event_ring.push(Event::RailBuilt {
                         company_id: *company_id,
                         tile: *tile,
@@ -346,10 +412,38 @@ impl ApiSubsystemDriver {
                 if !ctx.world.companies.contains_key(company_id) {
                     return;
                 }
-                let _ = ctx
+                // Same cost, same no-mutation-on-failure guarantee as
+                // `Simulator::process_command_unified`'s `BuildRoad` arm:
+                // affordability is checked before attempting the mutation,
+                // but the charge is only applied once `build_road` actually
+                // succeeds. See the matching comment on `BuildBridge` in this
+                // file for why this path discards rather than returns a
+                // typed failure.
+                let cost = Money(
+                    transport_economy::costs::construction_cost(
+                        transport_economy::costs::ConstructionKind::RoadTile,
+                    )
+                    .0
+                    .saturating_mul(road_bits.count() as i64),
+                );
+                let can_afford = ctx
+                    .world
+                    .companies
+                    .get(company_id)
+                    .map(|c| c.money.0 >= cost.0)
+                    .unwrap_or(false);
+                if !can_afford {
+                    return;
+                }
+                if ctx
                     .world
                     .map
-                    .build_road(*tile, *road_bits, *road_type, Some(*company_id));
+                    .build_road(*tile, *road_bits, *road_type, Some(*company_id))
+                    .is_ok()
+                {
+                    let company = ctx.world.companies.get_mut(company_id).unwrap();
+                    company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
+                }
             }
             Command::RemoveRoad {
                 company_id,
