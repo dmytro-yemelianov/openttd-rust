@@ -14,6 +14,7 @@ import Transport.Dashboard
 import Transport.RoadTopology
 import Transport.BridgeTunnel
 import Transport.Aviation
+import Transport.Payment
 
 namespace Transport
 
