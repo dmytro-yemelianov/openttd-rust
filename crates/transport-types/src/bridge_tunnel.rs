@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use crate::id::{BridgeID, TunnelID};
-use crate::unit::Money;
 
 /// Transport mode crossing a bridge or tunnel.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -96,16 +95,6 @@ impl BridgeType {
             Self::SteelGirder => 112,
             Self::Suspension => 240,
             Self::TubularSilicon => 360,
-        }
-    }
-
-    /// Base construction cost per tile spanned.
-    pub const fn cost_per_tile(self) -> Money {
-        match self {
-            Self::Wooden => Money(150),
-            Self::SteelGirder => Money(350),
-            Self::Suspension => Money(900),
-            Self::TubularSilicon => Money(2200),
         }
     }
 

@@ -437,7 +437,7 @@ impl ApiSubsystemDriver {
                     Some(v) => v.saturating_add(1),
                 };
                 let bridge_id = transport_types::BridgeID(next_val);
-                if let Ok(span) = transport_world::BridgeSpan::new(
+                let span = match transport_world::BridgeSpan::new(
                     bridge_id,
                     *company_id,
                     *transport_mode,
@@ -446,31 +446,56 @@ impl ApiSubsystemDriver {
                     *end_tile,
                     start_h,
                 ) {
-                    let all_tiles = span.all_tiles();
-                    for t in &all_tiles {
-                        let piece = if *t == span.start_tile {
-                            transport_types::BridgePiece::RampStart
-                        } else if *t == span.end_tile {
-                            transport_types::BridgePiece::RampEnd
-                        } else {
-                            transport_types::BridgePiece::Middle
-                        };
-                        let info = transport_types::TunnelBridgeTileInfo::new_bridge(
-                            *transport_mode,
-                            span.axis,
-                            piece,
-                            *bridge_type,
-                            Some(bridge_id),
-                            start_h,
-                        );
-                        if let Some(tile_mut) = ctx.world.map.get_mut(*t) {
-                            tile_mut.base.kind = transport_types::enum_::TileKind::TunnelBridge;
-                            tile_mut.extension.data = info.encode();
-                        }
-                        ctx.world.tile_to_bridge.insert(*t, bridge_id);
-                    }
-                    ctx.world.bridges.insert(bridge_id, span);
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+
+                let all_tiles = span.all_tiles();
+
+                // Same cost, same no-mutation-on-failure guarantee as
+                // `Simulator::process_command_unified`'s `BuildBridge` arm:
+                // this path has no `CommandFailure` to return, so an
+                // unaffordable bridge is discarded the same way every other
+                // invalid command on this path already is -- silently, and
+                // before anything is touched.
+                let cost = transport_economy::costs::construction_cost(
+                    transport_economy::costs::ConstructionKind::Bridge {
+                        length: all_tiles.len() as u32,
+                        bridge_type: *bridge_type,
+                    },
+                );
+                let company = match ctx.world.companies.get_mut(company_id) {
+                    Some(c) => c,
+                    None => return,
+                };
+                if company.money.0 < cost.0 {
+                    return;
                 }
+                company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
+
+                for t in &all_tiles {
+                    let piece = if *t == span.start_tile {
+                        transport_types::BridgePiece::RampStart
+                    } else if *t == span.end_tile {
+                        transport_types::BridgePiece::RampEnd
+                    } else {
+                        transport_types::BridgePiece::Middle
+                    };
+                    let info = transport_types::TunnelBridgeTileInfo::new_bridge(
+                        *transport_mode,
+                        span.axis,
+                        piece,
+                        *bridge_type,
+                        Some(bridge_id),
+                        start_h,
+                    );
+                    if let Some(tile_mut) = ctx.world.map.get_mut(*t) {
+                        tile_mut.base.kind = transport_types::enum_::TileKind::TunnelBridge;
+                        tile_mut.extension.data = info.encode();
+                    }
+                    ctx.world.tile_to_bridge.insert(*t, bridge_id);
+                }
+                ctx.world.bridges.insert(bridge_id, span);
             }
             Command::RemoveBridge { company_id, tile } => {
                 if !ctx.world.companies.contains_key(company_id) {
@@ -551,7 +576,7 @@ impl ApiSubsystemDriver {
                     Some(v) => v.saturating_add(1),
                 };
                 let tunnel_id = transport_types::TunnelID(next_val);
-                if let Ok(tunnel) = transport_world::Tunnel::new(
+                let tunnel = match transport_world::Tunnel::new(
                     tunnel_id,
                     *company_id,
                     *transport_mode,
@@ -559,45 +584,67 @@ impl ApiSubsystemDriver {
                     target_end,
                     start_h,
                 ) {
-                    let all_tiles = tunnel.all_tiles();
-                    for t in &all_tiles {
-                        let info = if *t == tunnel.start_portal {
-                            transport_types::TunnelBridgeTileInfo::new_tunnel(
-                                *transport_mode,
-                                tunnel.axis,
-                                transport_types::TunnelPortal::Entrance,
-                                Some(tunnel_id),
-                                start_h,
-                            )
-                        } else if *t == tunnel.end_portal {
-                            transport_types::TunnelBridgeTileInfo::new_tunnel(
-                                *transport_mode,
-                                tunnel.axis,
-                                transport_types::TunnelPortal::Exit,
-                                Some(tunnel_id),
-                                start_h,
-                            )
-                        } else {
-                            transport_types::TunnelBridgeTileInfo {
-                                is_tunnel: true,
-                                transport_mode: *transport_mode,
-                                axis: tunnel.axis,
-                                piece: transport_types::TunnelBridgePiece::Bridge(
-                                    transport_types::BridgePiece::Middle,
-                                ),
-                                bridge_type: transport_types::BridgeType::Wooden,
-                                span_id: Some(tunnel_id.0),
-                                height: start_h,
-                            }
-                        };
-                        if let Some(tile_mut) = ctx.world.map.get_mut(*t) {
-                            tile_mut.base.kind = transport_types::enum_::TileKind::TunnelBridge;
-                            tile_mut.extension.data = info.encode();
-                        }
-                        ctx.world.tile_to_tunnel.insert(*t, tunnel_id);
-                    }
-                    ctx.world.tunnels.insert(tunnel_id, tunnel);
+                    Ok(t) => t,
+                    Err(_) => return,
+                };
+
+                let all_tiles = tunnel.all_tiles();
+
+                // Same cost, same no-mutation-on-failure guarantee as
+                // `Simulator::process_command_unified`'s `BuildTunnel` arm;
+                // see the matching comment on `BuildBridge` above for why
+                // this path discards rather than returns a typed failure.
+                let cost = transport_economy::costs::construction_cost(
+                    transport_economy::costs::ConstructionKind::Tunnel {
+                        length: all_tiles.len() as u32,
+                    },
+                );
+                let company = match ctx.world.companies.get_mut(company_id) {
+                    Some(c) => c,
+                    None => return,
+                };
+                if company.money.0 < cost.0 {
+                    return;
                 }
+                company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
+
+                for t in &all_tiles {
+                    let info = if *t == tunnel.start_portal {
+                        transport_types::TunnelBridgeTileInfo::new_tunnel(
+                            *transport_mode,
+                            tunnel.axis,
+                            transport_types::TunnelPortal::Entrance,
+                            Some(tunnel_id),
+                            start_h,
+                        )
+                    } else if *t == tunnel.end_portal {
+                        transport_types::TunnelBridgeTileInfo::new_tunnel(
+                            *transport_mode,
+                            tunnel.axis,
+                            transport_types::TunnelPortal::Exit,
+                            Some(tunnel_id),
+                            start_h,
+                        )
+                    } else {
+                        transport_types::TunnelBridgeTileInfo {
+                            is_tunnel: true,
+                            transport_mode: *transport_mode,
+                            axis: tunnel.axis,
+                            piece: transport_types::TunnelBridgePiece::Bridge(
+                                transport_types::BridgePiece::Middle,
+                            ),
+                            bridge_type: transport_types::BridgeType::Wooden,
+                            span_id: Some(tunnel_id.0),
+                            height: start_h,
+                        }
+                    };
+                    if let Some(tile_mut) = ctx.world.map.get_mut(*t) {
+                        tile_mut.base.kind = transport_types::enum_::TileKind::TunnelBridge;
+                        tile_mut.extension.data = info.encode();
+                    }
+                    ctx.world.tile_to_tunnel.insert(*t, tunnel_id);
+                }
+                ctx.world.tunnels.insert(tunnel_id, tunnel);
             }
             Command::RemoveTunnel { company_id, tile } => {
                 if !ctx.world.companies.contains_key(company_id) {
@@ -632,6 +679,25 @@ impl ApiSubsystemDriver {
                         }
                     }
                 }
+
+                // Same cost, same no-mutation-on-failure guarantee as
+                // `Simulator::process_command_unified`'s `BuildAirport` arm;
+                // see the matching comment on `BuildBridge` above for why
+                // this path discards rather than returns a typed failure.
+                let cost = transport_economy::costs::construction_cost(
+                    transport_economy::costs::ConstructionKind::Airport {
+                        airport_type: *airport_type,
+                    },
+                );
+                let company = match ctx.world.companies.get_mut(company_id) {
+                    Some(c) => c,
+                    None => return,
+                };
+                if company.money.0 < cost.0 {
+                    return;
+                }
+                company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
+
                 let max_id = ctx.world.airports.keys().map(|id| id.0).max();
                 let next_apt = match max_id {
                     None => 0,

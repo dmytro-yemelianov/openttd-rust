@@ -51,16 +51,6 @@ impl AirportType {
         }
     }
 
-    /// Standard construction capital expenditure.
-    pub const fn construction_cost(self) -> Money {
-        match self {
-            Self::SmallAirfield => Money(15_000),
-            Self::CityAirport => Money(50_000),
-            Self::MetropolitanAirport => Money(120_000),
-            Self::Heliport => Money(8_000),
-        }
-    }
-
     /// Primary runway length in tiles (0 for heliports).
     pub const fn runway_length(self) -> u16 {
         match self {

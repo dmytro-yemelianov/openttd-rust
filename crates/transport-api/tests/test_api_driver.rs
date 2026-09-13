@@ -3,13 +3,15 @@ use transport_api::driver::ApiSubsystemDriver;
 use transport_api::ingress::CommandQueue;
 use transport_api::ring::{EventRingBuffer, ReadResult};
 use transport_api::Event;
+use transport_economy::costs::{construction_cost, ConstructionKind};
 use transport_sim::kernel::Microkernel;
-use transport_sim::Command;
+use transport_sim::{Command, CommandResult, Simulator};
 use transport_types::{
-    CapabilityToken, CargoAmount, CargoType, CompanyID, EngineID, Money, OrderListID, StationID,
-    Ticks, TileIndex, VehicleID,
+    AirportType, BridgeType, CapabilityToken, CargoAmount, CargoType, CompanyID, EngineID, Money,
+    OrderListID, StationID, Ticks, TileIndex, TileKind, TransportMode, VehicleID,
 };
-use transport_world::map::MapSize;
+use transport_world::map::{Map, MapSize};
+use transport_world::Company;
 
 #[test]
 fn test_ring_buffer_wait_free_pub_sub() {
@@ -636,4 +638,348 @@ fn test_multi_consumer_independent_rates() {
 
     // Verify fast consumer was unaffected by slow consumer
     assert_eq!(fast_consumer.pop(), ReadResult::Empty);
+}
+
+/// Carves the same water-gap terrain `transport-sim`'s
+/// `test_bridges_and_tunnels.rs` uses for its steel girder bridge: land at
+/// height 1 on (9,10) and (14,10), water at height 0 from (11,10) to
+/// (12,10), ramp heads at (10,10) and (13,10).
+fn carve_bridge_terrain(map: &mut Map) {
+    for x in 9..=14 {
+        let t = map.get_mut(TileIndex::new(x, 10)).unwrap();
+        if x == 11 || x == 12 {
+            t.base.kind = TileKind::Water;
+            t.base.height = 0;
+        } else {
+            t.base.kind = TileKind::Clear;
+            t.base.height = 1;
+        }
+    }
+}
+
+/// Carves the same mountain-ridge terrain `transport-sim`'s
+/// `test_bridges_and_tunnels.rs` uses for its tunnel: portals at
+/// (11,15)/(14,15), peaks in between.
+fn carve_tunnel_terrain(map: &mut Map) {
+    for x in 10..=15 {
+        let t = map.get_mut(TileIndex::new(x, 15)).unwrap();
+        t.base.kind = TileKind::Clear;
+        t.base.height = match x {
+            12 => 5,
+            13 => 6,
+            _ => 2,
+        };
+    }
+}
+
+/// `ApiSubsystemDriver::execute_command`'s `BuildBridge`, `BuildTunnel` and
+/// `BuildAirport` arms -- like every other command on this path before Task
+/// 7 -- built entirely for free: `Simulator::process_command_unified`'s
+/// copies already charged (first via ad hoc `cost_per_tile`/
+/// `construction_cost` methods on `BridgeType`/`AirportType`, now via the
+/// shared `transport_economy::costs::construction_cost` table), but this
+/// microkernel-driven path did not deduct anything at all. These three
+/// tests pin that both paths now charge the identical, non-zero amount for
+/// an identical construction, run side by side from identical starting
+/// balances.
+#[test]
+fn build_bridge_charges_the_same_amount_via_simulator_and_microkernel() {
+    let starting_money = Money(500_000);
+
+    // -- `Simulator::process_command_unified` path --
+    let mut sim = Simulator::new(MapSize::new(32, 32));
+    let sim_company = CompanyID(1);
+    sim.world.companies.insert(
+        sim_company,
+        Company::new(sim_company, "Sim Co".into(), starting_money, 0x0000FF),
+    );
+    carve_bridge_terrain(&mut sim.world.map);
+    let sim_result = sim.process_command(Command::BuildBridge {
+        company_id: sim_company,
+        start_tile: TileIndex::new(10, 10),
+        end_tile: TileIndex::new(13, 10),
+        transport_mode: TransportMode::Rail,
+        bridge_type: BridgeType::SteelGirder,
+    });
+    assert!(
+        matches!(sim_result, CommandResult::Success(_)),
+        "got {sim_result:?}"
+    );
+    assert_eq!(sim.world.bridges.len(), 1);
+    let sim_cost = starting_money.saturating_sub(sim.world.companies[&sim_company].money);
+
+    // -- `ApiSubsystemDriver::execute_command` / microkernel path --
+    let mut kernel = Microkernel::new(MapSize::new(32, 32));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let api_company = CompanyID(1);
+    command_queue.submit(
+        1,
+        api_company,
+        Command::CreateCompany {
+            name: "Api Co".into(),
+            money: starting_money,
+            color: 0x0000FF,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+    carve_bridge_terrain(&mut kernel.world.map);
+
+    command_queue.submit(
+        2,
+        api_company,
+        Command::BuildBridge {
+            company_id: api_company,
+            start_tile: TileIndex::new(10, 10),
+            end_tile: TileIndex::new(13, 10),
+            transport_mode: TransportMode::Rail,
+            bridge_type: BridgeType::SteelGirder,
+        },
+        CapabilityToken::Company(api_company),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(
+        kernel.world.bridges.len(),
+        1,
+        "microkernel path must have actually built the bridge"
+    );
+    let api_cost = starting_money.saturating_sub(kernel.world.companies[&api_company].money);
+
+    assert!(api_cost > Money::ZERO, "microkernel path must not build for free");
+    assert_eq!(
+        sim_cost, api_cost,
+        "Simulator and the microkernel driver must charge the same bridge cost"
+    );
+    assert_eq!(
+        sim_cost,
+        construction_cost(ConstructionKind::Bridge {
+            length: 4,
+            bridge_type: BridgeType::SteelGirder,
+        })
+    );
+}
+
+#[test]
+fn build_tunnel_charges_the_same_amount_via_simulator_and_microkernel() {
+    let starting_money = Money(500_000);
+
+    let mut sim = Simulator::new(MapSize::new(32, 32));
+    let sim_company = CompanyID(1);
+    sim.world.companies.insert(
+        sim_company,
+        Company::new(sim_company, "Sim Co".into(), starting_money, 0x9900FF),
+    );
+    carve_tunnel_terrain(&mut sim.world.map);
+    let sim_result = sim.process_command(Command::BuildTunnel {
+        company_id: sim_company,
+        start_tile: TileIndex::new(11, 15),
+        end_tile: Some(TileIndex::new(14, 15)),
+        transport_mode: TransportMode::Rail,
+    });
+    assert!(
+        matches!(sim_result, CommandResult::Success(_)),
+        "got {sim_result:?}"
+    );
+    assert_eq!(sim.world.tunnels.len(), 1);
+    let sim_cost = starting_money.saturating_sub(sim.world.companies[&sim_company].money);
+
+    let mut kernel = Microkernel::new(MapSize::new(32, 32));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let api_company = CompanyID(1);
+    command_queue.submit(
+        1,
+        api_company,
+        Command::CreateCompany {
+            name: "Api Co".into(),
+            money: starting_money,
+            color: 0x9900FF,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+    carve_tunnel_terrain(&mut kernel.world.map);
+
+    command_queue.submit(
+        2,
+        api_company,
+        Command::BuildTunnel {
+            company_id: api_company,
+            start_tile: TileIndex::new(11, 15),
+            end_tile: Some(TileIndex::new(14, 15)),
+            transport_mode: TransportMode::Rail,
+        },
+        CapabilityToken::Company(api_company),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(
+        kernel.world.tunnels.len(),
+        1,
+        "microkernel path must have actually bored the tunnel"
+    );
+    let api_cost = starting_money.saturating_sub(kernel.world.companies[&api_company].money);
+
+    assert!(api_cost > Money::ZERO, "microkernel path must not build for free");
+    assert_eq!(
+        sim_cost, api_cost,
+        "Simulator and the microkernel driver must charge the same tunnel cost"
+    );
+    assert_eq!(
+        sim_cost,
+        construction_cost(ConstructionKind::Tunnel { length: 4 })
+    );
+}
+
+#[test]
+fn build_airport_charges_the_same_amount_via_simulator_and_microkernel() {
+    let starting_money = Money(500_000);
+
+    let mut sim = Simulator::new(MapSize::new(32, 32));
+    let sim_company = CompanyID(1);
+    sim.world.companies.insert(
+        sim_company,
+        Company::new(sim_company, "Sim Co".into(), starting_money, 0x00FF00),
+    );
+    let sim_result = sim.process_command(Command::BuildAirport {
+        company_id: sim_company,
+        top_left: TileIndex::new(10, 10),
+        airport_type: AirportType::CityAirport,
+    });
+    assert!(
+        matches!(sim_result, CommandResult::Success(_)),
+        "got {sim_result:?}"
+    );
+    assert_eq!(sim.world.airports.len(), 1);
+    let sim_cost = starting_money.saturating_sub(sim.world.companies[&sim_company].money);
+
+    let mut kernel = Microkernel::new(MapSize::new(32, 32));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let api_company = CompanyID(1);
+    command_queue.submit(
+        1,
+        api_company,
+        Command::CreateCompany {
+            name: "Api Co".into(),
+            money: starting_money,
+            color: 0x00FF00,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    command_queue.submit(
+        2,
+        api_company,
+        Command::BuildAirport {
+            company_id: api_company,
+            top_left: TileIndex::new(10, 10),
+            airport_type: AirportType::CityAirport,
+        },
+        CapabilityToken::Company(api_company),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(
+        kernel.world.airports.len(),
+        1,
+        "microkernel path must have actually built the airport"
+    );
+    let api_cost = starting_money.saturating_sub(kernel.world.companies[&api_company].money);
+
+    assert!(api_cost > Money::ZERO, "microkernel path must not build for free");
+    assert_eq!(
+        sim_cost, api_cost,
+        "Simulator and the microkernel driver must charge the same airport cost"
+    );
+    assert_eq!(
+        sim_cost,
+        construction_cost(ConstructionKind::Airport {
+            airport_type: AirportType::CityAirport,
+        })
+    );
+}
+
+/// A broke company must not be able to build a bridge, tunnel or airport
+/// through the microkernel path either: `ApiSubsystemDriver::execute_command`
+/// has no `CommandFailure` to return, so an unaffordable construction must
+/// be discarded the same way every other invalid command on this path
+/// already is -- silently, and with zero mutation.
+#[test]
+fn a_broke_company_cannot_build_anything_via_the_microkernel_path() {
+    let mut kernel = Microkernel::new(MapSize::new(32, 32));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let company_id = CompanyID(1);
+    command_queue.submit(
+        1,
+        company_id,
+        Command::CreateCompany {
+            name: "Penniless Co".into(),
+            money: Money(1),
+            color: 0xFF00FF,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+    carve_bridge_terrain(&mut kernel.world.map);
+    carve_tunnel_terrain(&mut kernel.world.map);
+
+    command_queue.submit(
+        2,
+        company_id,
+        Command::BuildBridge {
+            company_id,
+            start_tile: TileIndex::new(10, 10),
+            end_tile: TileIndex::new(13, 10),
+            transport_mode: TransportMode::Rail,
+            bridge_type: BridgeType::SteelGirder,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    command_queue.submit(
+        3,
+        company_id,
+        Command::BuildTunnel {
+            company_id,
+            start_tile: TileIndex::new(11, 15),
+            end_tile: Some(TileIndex::new(14, 15)),
+            transport_mode: TransportMode::Rail,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    command_queue.submit(
+        4,
+        company_id,
+        Command::BuildAirport {
+            company_id,
+            top_left: TileIndex::new(20, 20),
+            airport_type: AirportType::MetropolitanAirport,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert!(kernel.world.bridges.is_empty());
+    assert!(kernel.world.tunnels.is_empty());
+    assert!(kernel.world.airports.is_empty());
+    assert!(kernel.world.tile_to_bridge.is_empty());
+    assert!(kernel.world.tile_to_tunnel.is_empty());
+    assert!(kernel.world.tile_to_airport.is_empty());
+    assert_eq!(kernel.world.companies[&company_id].money, Money(1));
 }

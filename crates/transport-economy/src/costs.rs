@@ -1,6 +1,8 @@
-//! Running costs, purchase prices and maintenance.
+//! Running costs, purchase prices, maintenance and construction.
 
 use crate::tuning;
+use transport_types::aviation::AirportType;
+use transport_types::bridge_tunnel::BridgeType;
 use transport_types::enum_::VehicleKind;
 use transport_types::unit::Money;
 
@@ -85,6 +87,71 @@ pub fn infrastructure_maintenance(counts: InfrastructureCounts) -> Money {
         + (counts.bridges as i64).saturating_mul(tuning::MAINTENANCE_PER_BRIDGE)
         + (counts.tunnels as i64).saturating_mul(tuning::MAINTENANCE_PER_TUNNEL);
     Money(total)
+}
+
+/// A thing that can be built, for costing purposes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstructionKind {
+    RailTile,
+    RoadTile,
+    Station,
+    Bridge {
+        length: u32,
+        bridge_type: BridgeType,
+    },
+    Tunnel {
+        length: u32,
+    },
+    Airport {
+        airport_type: AirportType,
+    },
+}
+
+/// Per-tile cost for one span tile of the given bridge type. No catch-all
+/// arm: a new `BridgeType` variant must be priced explicitly here.
+fn bridge_cost_per_tile(bridge_type: BridgeType) -> i64 {
+    match bridge_type {
+        BridgeType::Wooden => tuning::COST_BRIDGE_WOODEN_PER_TILE,
+        BridgeType::SteelGirder => tuning::COST_BRIDGE_STEEL_GIRDER_PER_TILE,
+        BridgeType::Suspension => tuning::COST_BRIDGE_SUSPENSION_PER_TILE,
+        BridgeType::TubularSilicon => tuning::COST_BRIDGE_TUBULAR_SILICON_PER_TILE,
+    }
+}
+
+/// Capital cost for the given airport class. No catch-all arm: a new
+/// `AirportType` variant must be priced explicitly here.
+fn airport_cost(airport_type: AirportType) -> i64 {
+    match airport_type {
+        AirportType::SmallAirfield => tuning::COST_AIRPORT_SMALL,
+        AirportType::CityAirport => tuning::COST_AIRPORT_CITY,
+        AirportType::MetropolitanAirport => tuning::COST_AIRPORT_METRO,
+        AirportType::Heliport => tuning::COST_AIRPORT_HELIPORT,
+    }
+}
+
+/// One-off cost of building something. Always strictly positive: nothing in
+/// this simulation is free to build.
+///
+/// `length` fields count tiles actually charged for (e.g. the full ramp-to-ramp
+/// tile span of a bridge, or the full portal-to-portal tile span of a
+/// tunnel), matching what the command handlers already summed before this
+/// table existed. A `length` of 0 is treated as 1: even a nominally
+/// zero-length tunnel is still a bored portal pair, so it is never free.
+pub fn construction_cost(kind: ConstructionKind) -> Money {
+    let cost = match kind {
+        ConstructionKind::RailTile => tuning::COST_RAIL_TILE,
+        ConstructionKind::RoadTile => tuning::COST_ROAD_TILE,
+        ConstructionKind::Station => tuning::COST_STATION,
+        ConstructionKind::Bridge {
+            length,
+            bridge_type,
+        } => (length.max(1) as i64).saturating_mul(bridge_cost_per_tile(bridge_type)),
+        ConstructionKind::Tunnel { length } => {
+            (length.max(1) as i64).saturating_mul(tuning::COST_TUNNEL_PER_TILE)
+        }
+        ConstructionKind::Airport { airport_type } => airport_cost(airport_type),
+    };
+    Money(cost.max(1))
 }
 
 #[cfg(test)]
@@ -184,5 +251,66 @@ mod tests {
             ..InfrastructureCounts::default()
         };
         assert!(infrastructure_maintenance(airport) > infrastructure_maintenance(station));
+    }
+
+    use transport_types::aviation::AirportType;
+    use transport_types::bridge_tunnel::BridgeType;
+
+    #[test]
+    fn a_longer_bridge_costs_more() {
+        let short = construction_cost(ConstructionKind::Bridge {
+            length: 3,
+            bridge_type: BridgeType::SteelGirder,
+        });
+        let long = construction_cost(ConstructionKind::Bridge {
+            length: 12,
+            bridge_type: BridgeType::SteelGirder,
+        });
+        assert!(long > short);
+    }
+
+    #[test]
+    fn a_suspension_bridge_costs_more_than_a_wooden_one() {
+        let wooden = construction_cost(ConstructionKind::Bridge {
+            length: 6,
+            bridge_type: BridgeType::Wooden,
+        });
+        let suspension = construction_cost(ConstructionKind::Bridge {
+            length: 6,
+            bridge_type: BridgeType::Suspension,
+        });
+        assert!(suspension > wooden);
+    }
+
+    #[test]
+    fn a_tunnel_costs_more_than_a_bridge_of_the_same_length() {
+        let bridge = construction_cost(ConstructionKind::Bridge {
+            length: 8,
+            bridge_type: BridgeType::SteelGirder,
+        });
+        let tunnel = construction_cost(ConstructionKind::Tunnel { length: 8 });
+        assert!(tunnel > bridge);
+    }
+
+    #[test]
+    fn airport_cost_rises_with_class() {
+        let small = construction_cost(ConstructionKind::Airport {
+            airport_type: AirportType::SmallAirfield,
+        });
+        let metro = construction_cost(ConstructionKind::Airport {
+            airport_type: AirportType::MetropolitanAirport,
+        });
+        assert!(metro > small);
+    }
+
+    #[test]
+    fn every_construction_costs_something() {
+        assert!(construction_cost(ConstructionKind::RailTile) > Money::ZERO);
+        assert!(construction_cost(ConstructionKind::RoadTile) > Money::ZERO);
+        assert!(construction_cost(ConstructionKind::Station) > Money::ZERO);
+        assert!(
+            construction_cost(ConstructionKind::Tunnel { length: 0 }) > Money::ZERO,
+            "a zero-length tunnel is still a portal pair"
+        );
     }
 }

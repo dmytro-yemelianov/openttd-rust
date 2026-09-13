@@ -987,7 +987,13 @@ impl Simulator {
                         return CommandResult::Failure(CommandFailure::TileOccupied(*t));
                     }
                 }
-                let cost = Money(1000 * tiles.len() as i64);
+                let cost = Money(
+                    transport_economy::costs::construction_cost(
+                        transport_economy::costs::ConstructionKind::Station,
+                    )
+                    .0
+                    .saturating_mul(tiles.len() as i64),
+                );
                 let company = match self.world.companies.get_mut(company_id) {
                     Some(c) => c,
                     None => {
@@ -1446,7 +1452,9 @@ impl Simulator {
                 track,
                 rail_type,
             } => {
-                let cost = Money(100);
+                let cost = transport_economy::costs::construction_cost(
+                    transport_economy::costs::ConstructionKind::RailTile,
+                );
                 let company = match self.world.companies.get_mut(company_id) {
                     Some(c) => c,
                     None => {
@@ -1586,7 +1594,13 @@ impl Simulator {
                 road_bits,
                 road_type,
             } => {
-                let cost = Money(50 * road_bits.count() as i64);
+                let cost = Money(
+                    transport_economy::costs::construction_cost(
+                        transport_economy::costs::ConstructionKind::RoadTile,
+                    )
+                    .0
+                    .saturating_mul(road_bits.count() as i64),
+                );
                 let company = match self.world.companies.get_mut(company_id) {
                     Some(c) => c,
                     None => {
@@ -1797,8 +1811,13 @@ impl Simulator {
                     }
                 }
 
-                let total_tiles = all_tiles.len() as i64;
-                let cost = Money(bridge_type.cost_per_tile().0 * total_tiles);
+                let total_tiles = all_tiles.len() as u32;
+                let cost = transport_economy::costs::construction_cost(
+                    transport_economy::costs::ConstructionKind::Bridge {
+                        length: total_tiles,
+                        bridge_type: *bridge_type,
+                    },
+                );
                 if company.money.0 < cost.0 {
                     return CommandResult::Failure(CommandFailure::InsufficientFunds {
                         required: cost,
@@ -1994,8 +2013,12 @@ impl Simulator {
                     }
                 }
 
-                let total_tiles = all_tiles.len() as i64;
-                let cost = Money(600 * total_tiles);
+                let total_tiles = all_tiles.len() as u32;
+                let cost = transport_economy::costs::construction_cost(
+                    transport_economy::costs::ConstructionKind::Tunnel {
+                        length: total_tiles,
+                    },
+                );
                 if company.money.0 < cost.0 {
                     return CommandResult::Failure(CommandFailure::InsufficientFunds {
                         required: cost,
@@ -2149,7 +2172,11 @@ impl Simulator {
                     }
                 }
 
-                let cost = airport_type.construction_cost();
+                let cost = transport_economy::costs::construction_cost(
+                    transport_economy::costs::ConstructionKind::Airport {
+                        airport_type: *airport_type,
+                    },
+                );
                 if company.money.0 < cost.0 {
                     return CommandResult::Failure(CommandFailure::InsufficientFunds {
                         required: cost,
