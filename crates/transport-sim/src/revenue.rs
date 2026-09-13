@@ -1,11 +1,13 @@
 //! Shared cargo-delivery revenue calculation.
 //!
-//! Two live engines unload a vehicle's cargo automatically on every tick:
+//! Four live call sites unload a vehicle's cargo and pay for it:
 //! `LogisticsDriver` (run through `Microkernel`, used by transport-api,
-//! transport-orm and AI tests) and `Simulator::handle_cargo_transfer` (used
-//! by transport-cli, transport-wasm and most transport-sim tests). Both call
-//! [`cargo_delivery_revenue`] so an identical delivery always pays an
-//! identical amount -- neither has its own copy of the payment rule.
+//! transport-orm and AI tests), `Simulator::handle_cargo_transfer` (used by
+//! transport-cli, transport-wasm and most transport-sim tests),
+//! `Command::UnloadCargo`'s handler in `Simulator::process_command_unified`,
+//! and the `Microkernel` dispatcher's `TransferCargo` arm (`kernel/mod.rs`).
+//! All four call [`cargo_delivery_revenue`] so an identical delivery always
+//! pays an identical amount -- none has its own copy of the payment rule.
 
 use std::collections::HashMap;
 use transport_economy::{delivery_revenue, CargoPaymentParams};

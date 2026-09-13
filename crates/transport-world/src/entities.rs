@@ -65,6 +65,38 @@ pub struct Vehicle {
     /// surcharge and, from P2, depreciation.
     #[serde(default)]
     pub built_at: Ticks,
+    /// Price paid for this vehicle at purchase time -- the ONE authoritative
+    /// basis `SellVehicle` depreciates for resale, on both dispatch paths
+    /// (`Simulator::process_command_unified` and
+    /// `ApiSubsystemDriver::execute_command`). Recorded from the concrete
+    /// engine/def actually instantiated for this vehicle (a `TrainEngineDef`,
+    /// `RoadVehicleDef` or `AircraftDef`, or -- for `Ship`, which has no
+    /// per-mode def -- the generic `world.engines` entry), NOT re-derived
+    /// from `world.engines.get(engine_id)` at sale time: that table only
+    /// ever held Ship and RoadVehicle entries, so a Train or Aircraft engine
+    /// id (which numerically collides with an unrelated `world.engines`
+    /// entry, or matches nothing at all) silently priced resale at
+    /// `Money::ZERO`.
+    ///
+    /// `#[serde(default)]` for snapshots serialized before this field
+    /// existed: those deserialize to `Money::ZERO`. Since nothing in this
+    /// simulation is free to build (`transport_economy::costs
+    /// ::construction_cost`'s invariant applies just as much to vehicles),
+    /// `Money::ZERO` unambiguously means "this snapshot predates the fix";
+    /// callers (`transport_sim::running_costs::vehicle_purchase_price`) fall
+    /// back to the old `world.engines` lookup for exactly those vehicles,
+    /// reproducing the pre-fix (Train/Aircraft-broken) numbers for
+    /// pre-migration saves rather than fabricating a value.
+    #[serde(default)]
+    pub purchase_price: Money,
+    /// Per-period running-cost basis for this vehicle: the concrete engine/
+    /// def's declared `running_cost` at purchase time. Same rationale, same
+    /// legacy-snapshot fallback (via
+    /// `transport_sim::running_costs::vehicle_running_cost_basis`), and same
+    /// "why not just re-look-up `world.engines`" reasoning as
+    /// `purchase_price` above.
+    #[serde(default)]
+    pub running_cost_basis: Money,
 }
 
 impl Vehicle {
@@ -91,6 +123,13 @@ impl Vehicle {
             orders,
             next_waypoint: None,
             built_at: Ticks::ZERO,
+            // Callers that purchase a vehicle through a real command set
+            // these explicitly right after construction (mirroring how
+            // `built_at` is already set post-construction); `Money::ZERO`
+            // here is the documented "unset" sentinel these two fields'
+            // doc comments describe.
+            purchase_price: Money::ZERO,
+            running_cost_basis: Money::ZERO,
         }
     }
 }

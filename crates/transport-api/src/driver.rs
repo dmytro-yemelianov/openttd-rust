@@ -3,7 +3,7 @@ use transport_sim::kernel::{DriverError, KernelContext, Phase, SubsystemDriver};
 use transport_sim::Command;
 use transport_types::enum_::VehicleState;
 use transport_types::{
-    CapabilityToken, Money, OrderListID, ServiceId, ServicePriority, StationID, TileIndex,
+    CapabilityToken, Money, OrderListID, ServiceId, ServicePriority, StationID, Ticks, TileIndex,
     VehicleID,
 };
 use transport_world::definitions::Station;
@@ -181,19 +181,39 @@ impl ApiSubsystemDriver {
                 if !ctx.world.map.size().is_valid_index(*position) {
                     return;
                 }
-                // Same cost derivation, same no-mutation-on-failure guarantee
-                // as `Simulator::process_command_unified`'s `PurchaseVehicle`
-                // arm: the engine's declared `cost`, falling back to
-                // `Money(5000)` if the engine is unknown -- NOT a
+                // Cost AND running-cost basis, from the concrete engine/def
+                // this vehicle will actually be built with -- mirrors
+                // `Simulator::process_command_unified`'s `PurchaseVehicle`
+                // arm exactly (see the matching comment there for why a
+                // `Train` cannot be priced from `world.engines.get(engine_id)`
+                // -- it always instantiates `TrainEngineDef::default_steam()`
+                // below regardless of `engine_id`, and `world.engines` never
+                // held a Train entry at all). Ship and RoadVehicle keep the
+                // `world.engines` lookup, falling back to `Money(5000)`/
+                // `Money::ZERO` if the engine is unknown -- NOT a
                 // construction constant. See the matching comment on
                 // `BuildBridge` in this file for why this path discards
                 // rather than returns a typed failure.
-                let cost = ctx
-                    .world
-                    .engines
-                    .get(engine_id)
-                    .map(|e| e.cost)
-                    .unwrap_or(Money(5000));
+                let train_def = if *kind == transport_types::enum_::VehicleKind::Train {
+                    Some(transport_world::train::TrainEngineDef::default_steam())
+                } else {
+                    None
+                };
+                let (cost, running_cost_basis) = match &train_def {
+                    Some(def) => (def.cost, def.running_cost),
+                    None => (
+                        ctx.world
+                            .engines
+                            .get(engine_id)
+                            .map(|e| e.cost)
+                            .unwrap_or(Money(5000)),
+                        ctx.world
+                            .engines
+                            .get(engine_id)
+                            .map(|e| e.running_cost)
+                            .unwrap_or(Money::ZERO),
+                    ),
+                };
                 let company = match ctx.world.companies.get_mut(company_id) {
                     Some(c) => c,
                     None => return,
@@ -222,6 +242,8 @@ impl ApiSubsystemDriver {
                     *order_list_id,
                 );
                 veh.built_at = ctx.tick;
+                veh.purchase_price = cost;
+                veh.running_cost_basis = running_cost_basis;
                 ctx.world.vehicles.insert(vehicle_id, veh);
 
                 // Task 7d, Defect 5: mirrors
@@ -231,7 +253,7 @@ impl ApiSubsystemDriver {
                 // the spawn tile (falling back to `Track::X` when there is
                 // none). This path previously never did, silently leaving a
                 // `Vehicle` with no matching `TrainConsist`.
-                if *kind == transport_types::enum_::VehicleKind::Train {
+                if let Some(def) = train_def {
                     let track = ctx
                         .world
                         .map
@@ -246,12 +268,8 @@ impl ApiSubsystemDriver {
                             }
                         })
                         .unwrap_or(transport_types::Track::X);
-                    let consist = transport_world::train::TrainConsist::new(
-                        vehicle_id,
-                        transport_world::train::TrainEngineDef::default_steam(),
-                        *position,
-                        track,
-                    );
+                    let consist =
+                        transport_world::train::TrainConsist::new(vehicle_id, def, *position, track);
                     ctx.world.train_consists.insert(vehicle_id, consist);
                 }
 
@@ -274,13 +292,25 @@ impl ApiSubsystemDriver {
                 if vehicle.company_id != *company_id {
                     return;
                 }
-                let purchase_price = ctx
-                    .world
-                    .engines
-                    .get(&vehicle.engine_id)
-                    .map(|e| e.cost)
-                    .unwrap_or(Money::ZERO);
-                let age = transport_sim::running_costs::age_periods(ctx.tick, vehicle.built_at);
+                let purchase_price =
+                    transport_sim::running_costs::vehicle_purchase_price(ctx.world, &vehicle);
+                // `Ticks(ctx.tick.0 + 1)`, not `ctx.tick`: `Microkernel`
+                // dispatches `Phase::Ingress` -- where this handler runs --
+                // with the tick from *before* its own end-of-cycle
+                // `advance_tick()`. `Simulator::process_command_unified`'s
+                // `SellVehicle` arm is normally invoked directly by callers
+                // between `Simulator::tick()` calls, so it observes the tick
+                // counter already advanced through the same number of
+                // elapsed ticks. Left as `ctx.tick`, a vehicle sold in the
+                // cycle that crosses a period boundary priced one fewer
+                // depreciation step here than the identical sale would on
+                // the Simulator path (see `running_costs::age_periods`'s doc
+                // comment for the general rule `EconomyDriver` already
+                // follows for periodic running costs).
+                let age = transport_sim::running_costs::age_periods(
+                    Ticks(ctx.tick.0.saturating_add(1)),
+                    vehicle.built_at,
+                );
                 let proceeds = transport_economy::costs::resale_value(purchase_price, age);
 
                 match ctx.world.companies.get_mut(company_id) {
@@ -731,6 +761,48 @@ impl ApiSubsystemDriver {
 
                 let all_tiles = span.all_tiles();
 
+                // Mirrors `Simulator::process_command_unified`'s `BuildBridge`
+                // arm's occupancy/terrain validation exactly (Task: this path
+                // previously charged and built with NO such validation at
+                // all): every tile the span crosses must be in bounds and
+                // unoccupied by an existing bridge/tunnel; a ramp tile (start
+                // or end) must not be water, a station, or an industry; an
+                // intermediate tile must not be a station/industry or taller
+                // than the deck. A rejected bridge must cost nothing and
+                // mutate nothing, so this runs BEFORE the cost is computed or
+                // charged below.
+                for t in &all_tiles {
+                    if !ctx.world.map.size().is_valid_index(*t) {
+                        return;
+                    }
+                    if ctx.world.tile_to_bridge.contains_key(t) || ctx.world.tile_to_tunnel.contains_key(t)
+                    {
+                        return;
+                    }
+                    let tv = ctx.world.map.get(*t).unwrap();
+                    if *t == span.start_tile || *t == span.end_tile {
+                        if matches!(
+                            tv.base.kind,
+                            transport_types::enum_::TileKind::Water
+                                | transport_types::enum_::TileKind::Station
+                                | transport_types::enum_::TileKind::Industry
+                        ) {
+                            return;
+                        }
+                    } else {
+                        if tv.base.height > start_h_raw {
+                            return;
+                        }
+                        if matches!(
+                            tv.base.kind,
+                            transport_types::enum_::TileKind::Station
+                                | transport_types::enum_::TileKind::Industry
+                        ) {
+                            return;
+                        }
+                    }
+                }
+
                 // Same cost, same no-mutation-on-failure guarantee as
                 // `Simulator::process_command_unified`'s `BuildBridge` arm:
                 // this path has no `CommandFailure` to return, so an
@@ -849,6 +921,18 @@ impl ApiSubsystemDriver {
                         }
                     }
                 };
+                // Mirrors `Simulator::process_command_unified`'s `BuildTunnel`
+                // arm: an explicitly-supplied `end_tile` (the auto-search
+                // branch above already only ever picks a tile with matching
+                // elevation) must still be in bounds and at the SAME
+                // elevation as `start_tile` -- this path previously accepted
+                // any `Some(et)` unchecked.
+                if !ctx.world.map.size().is_valid_index(target_end) {
+                    return;
+                }
+                if ctx.world.map.get(target_end).unwrap().base.height != start_h_raw {
+                    return;
+                }
                 let max_id = ctx.world.tunnels.keys().map(|id| id.0).max();
                 let next_val = match max_id {
                     None => 0,
@@ -868,6 +952,39 @@ impl ApiSubsystemDriver {
                 };
 
                 let all_tiles = tunnel.all_tiles();
+
+                // Mirrors `Simulator::process_command_unified`'s `BuildTunnel`
+                // arm's occupancy/terrain validation exactly (Task: this path
+                // previously charged and bored with NO such validation at
+                // all): every tile the bore crosses must be in bounds and
+                // unoccupied by an existing bridge/tunnel; a portal tile
+                // (start or end) must not be water, a station, or an
+                // industry; an intermediate tile must not be lower than the
+                // bore. A rejected tunnel must cost nothing and mutate
+                // nothing, so this runs BEFORE the cost is computed or
+                // charged below.
+                for t in &all_tiles {
+                    if !ctx.world.map.size().is_valid_index(*t) {
+                        return;
+                    }
+                    if ctx.world.tile_to_bridge.contains_key(t) || ctx.world.tile_to_tunnel.contains_key(t)
+                    {
+                        return;
+                    }
+                    let tv = ctx.world.map.get(*t).unwrap();
+                    if *t == tunnel.start_portal || *t == tunnel.end_portal {
+                        if matches!(
+                            tv.base.kind,
+                            transport_types::enum_::TileKind::Water
+                                | transport_types::enum_::TileKind::Station
+                                | transport_types::enum_::TileKind::Industry
+                        ) {
+                            return;
+                        }
+                    } else if tv.base.height < start_h_raw {
+                        return;
+                    }
+                }
 
                 // Same cost, same no-mutation-on-failure guarantee as
                 // `Simulator::process_command_unified`'s `BuildTunnel` arm;
@@ -1127,6 +1244,14 @@ impl ApiSubsystemDriver {
                     orders: order_list_id,
                     next_waypoint: None,
                     built_at: ctx.tick,
+                    // From the SAME `AircraftDef` this consist was just
+                    // built with -- mirrors `Simulator::process_command_
+                    // unified`'s `PurchaseAircraft` arm; see that arm's
+                    // matching comment for why `world.engines` (which has
+                    // never had an entry for any aircraft `EngineID`) is
+                    // the wrong source here.
+                    purchase_price: def.cost,
+                    running_cost_basis: def.running_cost,
                 };
 
                 ctx.world.order_lists.insert(order_list_id, Vec::new());

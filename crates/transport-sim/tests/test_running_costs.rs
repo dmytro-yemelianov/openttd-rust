@@ -185,3 +185,133 @@ fn microkernel_economy_driver_charges_exact_running_cost_across_two_periods() {
          100-tick periods for this vehicle: got {before:?} -> {after:?}"
     );
 }
+
+/// Regression: `world.engines` (the generic per-mode engine table seeded by
+/// `World::new`) has NEVER held an entry for any aircraft `EngineID`
+/// (`AircraftDef::default_propeller`/`default_jetliner`/`default_helicopter`
+/// use `EngineID(10)`/`11`/`12`). Before this fix,
+/// `running_costs::periodic_running_costs` priced every vehicle's running
+/// cost by looking up `world.engines.get(&vehicle.engine_id)`; for an
+/// aircraft that lookup always MISSED, `unwrap_or(Money::ZERO)` kicked in,
+/// and `running_cost(Aircraft, 0, _)` floors at `Money(MIN_RUNNING_COST)` =
+/// `Money(1)` forever, regardless of age -- making
+/// `RUNNING_COST_PERMILLE_AIRCRAFT` (700) completely inert for every
+/// aircraft in the simulation.
+#[test]
+fn an_aircrafts_running_cost_is_not_the_money_1_floor() {
+    use transport_sim::running_costs::periodic_running_costs;
+    use transport_types::aviation::{AircraftType, AirportType};
+    use transport_types::unit::Ticks;
+    use transport_types::TileIndex;
+
+    let mut sim = Simulator::new(MapSize::new(64, 64));
+    let company_id = CompanyID(1);
+    sim.world.companies.insert(
+        company_id,
+        Company::new(company_id, "Air Freight Co".into(), Money(500_000), 0x00FF00),
+    );
+
+    let airport_id = match sim.process_command(Command::BuildAirport {
+        company_id,
+        top_left: TileIndex::new(2, 2),
+        airport_type: AirportType::SmallAirfield,
+    }) {
+        CommandResult::Success(CommandSuccess::AirportBuilt { airport_id, .. }) => airport_id,
+        other => panic!("expected an airport, got {other:?}"),
+    };
+    unwrap_success(sim.process_command(Command::PurchaseAircraft {
+        company_id,
+        airport_id,
+        aircraft_type: AircraftType::SmallPropeller,
+    }));
+
+    // `AircraftDef::default_propeller`: running_cost `Money(320)`.
+    // At tick 100 (age_periods == 1 for a vehicle built at tick 0):
+    //   base      = max(320, MIN_RUNNING_COST=1)          = 320
+    //   surcharge = min(1 * 4, 1000)                       = 4
+    //   cost      = floor(floor(320*700/1000) * 1004/1000)
+    //             = floor(224 * 1004 / 1000) = floor(224896/1000) = 224
+    let charges = periodic_running_costs(&sim.world, Ticks(100));
+    assert_eq!(
+        charges,
+        vec![(company_id, Money(224))],
+        "an aircraft's running cost must be computed from its OWN \
+         AircraftDef running_cost basis (320), not fall back to \
+         Money::ZERO -> the Money(1) floor from a missing `world.engines` \
+         lookup"
+    );
+    assert_ne!(
+        charges[0].1,
+        Money(1),
+        "must not be pinned at the MIN_RUNNING_COST floor: \
+         RUNNING_COST_PERMILLE_AIRCRAFT would then be completely inert"
+    );
+}
+
+/// Regression: a `Train` purchased through `Command::PurchaseVehicle` always
+/// instantiates `TrainEngineDef::default_steam()` for its `TrainConsist`
+/// (train model selection isn't wired to `engine_id` yet), but before this
+/// fix, the MONEY charged and the running-cost basis recorded both came from
+/// `world.engines.get(&engine_id)` instead -- and `EngineID(1)`, a
+/// completely plausible id for a caller to pass for a train, is the SHIP
+/// entry in `world.engines` (cost `Money(5000)`, running_cost `Money(20)`).
+/// This purchases a train with exactly that colliding `engine_id` and
+/// asserts it is priced from `TrainEngineDef::default_steam()` (cost
+/// `Money(8000)`, running_cost `Money(120)`) instead.
+#[test]
+fn a_trains_price_and_running_cost_come_from_train_data_not_ship_data() {
+    use transport_sim::running_costs::periodic_running_costs;
+    use transport_types::unit::Ticks;
+    use transport_types::RailType;
+
+    let mut sim = Simulator::new(MapSize::new(32, 32));
+    let company_id = CompanyID(1);
+    sim.world.companies.insert(
+        company_id,
+        Company::new(company_id, "Railways Ltd".into(), Money(100_000), 0x00FF00),
+    );
+    let order_list_id = match sim.process_command(Command::CreateOrderList {}) {
+        CommandResult::Success(CommandSuccess::OrderListCreated(id)) => id,
+        other => panic!("expected an order list, got {other:?}"),
+    };
+    let track_tile = TileIndex::new(3, 3);
+    unwrap_success(sim.process_command(Command::BuildRail {
+        company_id,
+        tile: track_tile,
+        track: transport_types::Track::X,
+        rail_type: RailType::Normal,
+    }));
+
+    let before_purchase = sim.world.companies[&company_id].money;
+    // `EngineID(1)` deliberately: the SAME id `World::new` seeds as the
+    // Ship's entry in `world.engines` (cost 5000, running_cost 20), to prove
+    // the train is NOT priced off that table.
+    unwrap_success(sim.process_command(Command::PurchaseVehicle {
+        company_id,
+        engine_id: EngineID(1),
+        kind: VehicleKind::Train,
+        position: track_tile,
+        order_list_id,
+    }));
+    let after_purchase = sim.world.companies[&company_id].money;
+
+    assert_eq!(
+        before_purchase.saturating_sub(after_purchase),
+        Money(8_000),
+        "a train must be charged TrainEngineDef::default_steam()'s cost \
+         (8000), not the Ship entry's 5000 that `EngineID(1)` collides with \
+         in `world.engines`"
+    );
+
+    // base = max(120, 1) = 120; surcharge = min(1*4, 1000) = 4
+    // cost = floor(floor(120*400/1000) * 1004/1000) = floor(48*1004/1000)
+    //      = floor(48192/1000) = 48
+    let charges = periodic_running_costs(&sim.world, Ticks(100));
+    assert_eq!(
+        charges,
+        vec![(company_id, Money(48))],
+        "a train's running cost must be computed from TrainEngineDef::\
+         default_steam()'s running_cost basis (120), not the Ship entry's \
+         20"
+    );
+}

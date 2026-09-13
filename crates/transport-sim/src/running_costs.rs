@@ -20,6 +20,7 @@ use transport_economy::tuning;
 use transport_types::enum_::TileKind;
 use transport_types::unit::{Money, Ticks};
 use transport_types::{CompanyID, VehicleID};
+use transport_world::Vehicle;
 
 /// Age of a vehicle built at `built_at`, in whole economy periods, as of
 /// `tick`.
@@ -27,9 +28,61 @@ use transport_types::{CompanyID, VehicleID};
 /// The single source of truth for this derivation: both
 /// [`periodic_running_costs`] below and `Simulator::process_command_unified`'s
 /// `SellVehicle` handler (which needs the same age to price depreciation)
-/// call this rather than each computing it separately.
+/// call this rather than each computing it separately. `ApiSubsystemDriver::
+/// execute_command`'s `SellVehicle` arm must pass `Ticks(ctx.tick.0 + 1)`
+/// here, for the same reason `EconomyDriver` does below: `Microkernel`
+/// dispatches `Phase::Ingress` -- where the API driver's command handling
+/// runs -- with the tick from *before* its own end-of-cycle `advance_tick()`,
+/// while `Simulator::process_command_unified` (typically invoked directly by
+/// callers between `Simulator::tick()` calls, i.e. the same "advanced tick"
+/// convention `Simulator::tick()`'s own periodic charges use) sees the tick
+/// counter AFTER the equivalent number of ticks have elapsed. Left
+/// unconverted, a vehicle sold in the tick that crosses a period boundary
+/// prices one fewer depreciation step on the API path than on the Simulator
+/// path for the identical wall-clock moment.
 pub fn age_periods(tick: Ticks, built_at: Ticks) -> u32 {
     tick.0.saturating_sub(built_at.0) / tuning::TICKS_PER_PERIOD
+}
+
+/// Purchase-price basis for `vehicle`, used by `SellVehicle` on BOTH dispatch
+/// paths (`Simulator::process_command_unified` and `ApiSubsystemDriver::
+/// execute_command`) to price resale. The ONE authoritative source: prefers
+/// `Vehicle::purchase_price`, recorded on the vehicle at purchase time from
+/// the concrete engine/def actually instantiated for it (see that field's
+/// doc comment for why a fresh `world.engines.get(engine_id)` lookup here
+/// would be wrong for Train and Aircraft).
+///
+/// Falls back to the old `world.engines` lookup only when `purchase_price`
+/// is `Money::ZERO` -- the `#[serde(default)]` value for a snapshot
+/// serialized before this field existed. Nothing purchased through a live
+/// command is ever free, so `Money::ZERO` unambiguously flags a
+/// pre-migration vehicle; this reproduces the OLD (broken, for Train and
+/// Aircraft) resale numbers for exactly those legacy vehicles rather than
+/// fabricating a number, a documented, accepted limitation, not a new bug.
+pub fn vehicle_purchase_price(world: &World, vehicle: &Vehicle) -> Money {
+    if vehicle.purchase_price != Money::ZERO {
+        return vehicle.purchase_price;
+    }
+    world
+        .engines
+        .get(&vehicle.engine_id)
+        .map(|e| e.cost)
+        .unwrap_or(Money::ZERO)
+}
+
+/// Per-period running-cost basis for `vehicle`, used by
+/// [`periodic_running_costs`] below on both live tick paths. Same
+/// authoritative-source-with-legacy-fallback rationale as
+/// [`vehicle_purchase_price`] above.
+pub fn vehicle_running_cost_basis(world: &World, vehicle: &Vehicle) -> Money {
+    if vehicle.running_cost_basis != Money::ZERO {
+        return vehicle.running_cost_basis;
+    }
+    world
+        .engines
+        .get(&vehicle.engine_id)
+        .map(|e| e.running_cost)
+        .unwrap_or(Money::ZERO)
 }
 
 /// Running costs owed by every vehicle in `world` for the period ending at
@@ -68,11 +121,7 @@ pub fn periodic_running_costs(world: &World, tick: Ticks) -> Vec<(CompanyID, Mon
         let Some(vehicle) = world.vehicles.get(&vehicle_id) else {
             continue;
         };
-        let engine_running_cost = world
-            .engines
-            .get(&vehicle.engine_id)
-            .map(|e| e.running_cost)
-            .unwrap_or(Money::ZERO);
+        let engine_running_cost = vehicle_running_cost_basis(world, vehicle);
         let age = age_periods(tick, vehicle.built_at);
 
         let amount = running_cost(vehicle.kind, engine_running_cost, age);

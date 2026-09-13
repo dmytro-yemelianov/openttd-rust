@@ -3217,3 +3217,323 @@ fn purchase_aircraft_charges_the_same_amount_via_simulator_and_microkernel() {
     );
     assert_eq!(sim_cost, Money(22_000));
 }
+
+// ---------------------------------------------------------------------------
+// Whole-branch review, Finding 3: `Simulator::process_command_unified`'s
+// `SellVehicle` arm reads `self.world.tick` -- which, since callers normally
+// invoke `process_command` directly between `Simulator::tick()` calls,
+// reflects however many ticks have ALREADY elapsed. `ApiSubsystemDriver::
+// execute_command`'s copy instead read `ctx.tick`, the tick value
+// `Microkernel::tick()` hands `Phase::Ingress` (where command handling runs)
+// BEFORE that same cycle's own end-of-cycle `advance_tick()`. For a vehicle
+// sold in the exact cycle that crosses a period boundary, this priced the
+// API path's sale one whole depreciation step younger than the identical
+// sale on the Simulator path. Fixed by having the API driver compute age
+// from `Ticks(ctx.tick.0 + 1)`, matching the "advanced tick" convention
+// `EconomyDriver` already uses for periodic running costs.
+// ---------------------------------------------------------------------------
+
+/// Sells an identical vehicle (same engine, same age at time of sale) via
+/// both dispatch paths and asserts identical proceeds, with the sale
+/// processed in the exact cycle that crosses the first 100-tick period
+/// boundary -- the scenario Finding 3 pinpoints as where the two paths used
+/// to disagree.
+#[test]
+fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_period_boundary() {
+    let starting_money = Money(500_000);
+
+    // -- `Simulator::process_command_unified` path: every setup command is
+    // an immediate `process_command` call (no `tick()` involved), so
+    // `built_at == Ticks(0)`; then exactly 100 `tick()` calls to reach the
+    // period boundary, then an immediate (untracked) sale. --
+    let mut sim = Simulator::new(MapSize::new(16, 16));
+    let sim_company = CompanyID(1);
+    sim.world.companies.insert(
+        sim_company,
+        Company::new(sim_company, "Sim Co".into(), starting_money, 0x00FF00),
+    );
+    let sim_order_list_id = match sim.process_command(Command::CreateOrderList {}) {
+        CommandResult::Success(CommandSuccess::OrderListCreated(id)) => id,
+        other => panic!("expected an order list, got {other:?}"),
+    };
+    let sim_vehicle_id = match sim.process_command(Command::PurchaseVehicle {
+        company_id: sim_company,
+        engine_id: EngineID(1),
+        kind: transport_types::enum_::VehicleKind::Ship,
+        position: TileIndex::new(4, 4),
+        order_list_id: sim_order_list_id,
+    }) {
+        CommandResult::Success(CommandSuccess::VehiclePurchased(id)) => id,
+        other => panic!("expected a purchase, got {other:?}"),
+    };
+    assert_eq!(sim.world.vehicles[&sim_vehicle_id].built_at, Ticks(0));
+
+    for _ in 0..100 {
+        sim.tick();
+    }
+    let sim_before_sale = sim.world.companies[&sim_company].money;
+    let sim_proceeds = match sim.process_command(Command::SellVehicle {
+        company_id: sim_company,
+        vehicle_id: sim_vehicle_id,
+    }) {
+        CommandResult::Success(CommandSuccess::VehicleSold { proceeds, .. }) => proceeds,
+        other => panic!("expected a sale, got {other:?}"),
+    };
+    let sim_delta = sim_before_sale.saturating_sub(sim.world.companies[&sim_company].money);
+    assert_eq!(
+        sim_delta,
+        Money(0).saturating_sub(sim_proceeds),
+        "sanity check: the Simulator's balance change must equal -proceeds"
+    );
+
+    // -- `ApiSubsystemDriver::execute_command` / microkernel path: ALL setup
+    // commands are submitted before the FIRST `tick()` call, so they process
+    // within that one Ingress phase (ctx.tick == 0) -- matching
+    // `built_at == Ticks(0)` above. Then 98 empty ticks, then the
+    // `SellVehicle` command is submitted and processed by the 100th total
+    // `tick()` call -- i.e. exactly as many completed ticks (100) as the
+    // Simulator side above, with the sale landing IN the cycle that crosses
+    // the boundary rather than after an extra one. --
+    let mut kernel = Microkernel::new(MapSize::new(16, 16));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let seed_company_id = CompanyID(0);
+    command_queue.submit(
+        1,
+        seed_company_id,
+        Command::CreateCompany {
+            name: "Api Co".into(),
+            money: starting_money,
+            color: 0x00FF00,
+        },
+        CapabilityToken::System,
+    );
+    command_queue.submit(
+        2,
+        seed_company_id,
+        Command::CreateOrderList {},
+        CapabilityToken::Company(seed_company_id),
+    );
+    let seed_order_list_id = OrderListID(0);
+    command_queue.submit(
+        3,
+        seed_company_id,
+        Command::PurchaseVehicle {
+            company_id: seed_company_id,
+            engine_id: EngineID(1),
+            kind: transport_types::enum_::VehicleKind::Ship,
+            position: TileIndex::new(4, 4),
+            order_list_id: seed_order_list_id,
+        },
+        CapabilityToken::Company(seed_company_id),
+    );
+    kernel.tick().unwrap(); // all three process in this ONE cycle, ctx.tick == 0
+
+    let api_company = *kernel
+        .world
+        .companies
+        .keys()
+        .next()
+        .expect("company must exist");
+    let api_vehicle_id = *kernel
+        .world
+        .vehicles
+        .keys()
+        .next()
+        .expect("vehicle must exist");
+    assert_eq!(kernel.world.vehicles[&api_vehicle_id].built_at, Ticks(0));
+
+    for _ in 0..98 {
+        kernel.tick().unwrap();
+    }
+    assert_eq!(kernel.world.tick, Ticks(99));
+
+    let api_before_sale = kernel.world.companies[&api_company].money;
+    command_queue.submit(
+        4,
+        api_company,
+        Command::SellVehicle {
+            company_id: api_company,
+            vehicle_id: api_vehicle_id,
+        },
+        CapabilityToken::Company(api_company),
+    );
+    kernel.tick().unwrap(); // the 100th total tick(): sale processed with ctx.tick == 99
+    assert_eq!(kernel.world.tick, Ticks(100));
+    let api_proceeds = kernel.world.companies[&api_company]
+        .money
+        .saturating_sub(api_before_sale);
+
+    assert!(!kernel.world.vehicles.contains_key(&api_vehicle_id));
+    assert_eq!(
+        sim_proceeds, api_proceeds,
+        "selling the identical vehicle at the identical wall-clock moment \
+         (100 completed ticks since purchase) must pay identical proceeds \
+         on both dispatch paths: Simulator {sim_proceeds:?} vs microkernel \
+         {api_proceeds:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Whole-branch review, Finding 4: `ApiSubsystemDriver::execute_command`'s
+// `BuildBridge` and `BuildTunnel` arms charged and built without ANY of the
+// occupancy/terrain/station-span validation `Simulator::
+// process_command_unified`'s copies apply -- the same "charging for
+// nothing" class of defect already fixed for `BuildStation` and
+// `PurchaseVehicle` in earlier tasks. Each test below builds one bridge/
+// tunnel successfully, then attempts a second one across the exact same
+// tiles: `Simulator` rejects this (the tiles are already occupied by the
+// first structure), so the microkernel path must reject it too -- costing
+// nothing and creating nothing.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn build_bridge_over_an_existing_bridge_is_rejected_and_costs_nothing_via_microkernel() {
+    let mut kernel = Microkernel::new(MapSize::new(32, 32));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let seed_company_id = CompanyID(0);
+    command_queue.submit(
+        1,
+        seed_company_id,
+        Command::CreateCompany {
+            name: "Bridge Co".into(),
+            money: Money(500_000),
+            color: 0x0000FF,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+    let company_id = *kernel
+        .world
+        .companies
+        .keys()
+        .next()
+        .expect("company must exist");
+    carve_bridge_terrain(&mut kernel.world.map);
+
+    // First bridge: must succeed normally.
+    command_queue.submit(
+        2,
+        company_id,
+        Command::BuildBridge {
+            company_id,
+            start_tile: TileIndex::new(10, 10),
+            end_tile: TileIndex::new(13, 10),
+            transport_mode: TransportMode::Rail,
+            bridge_type: BridgeType::SteelGirder,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+    assert_eq!(kernel.world.bridges.len(), 1, "the first bridge must have been built");
+
+    // Second bridge across the EXACT SAME tiles: `Simulator::
+    // process_command_unified`'s `BuildBridge` arm rejects this via its
+    // `tile_to_bridge`/`tile_to_tunnel` occupancy check (lib.rs), which the
+    // microkernel path previously had no equivalent of at all -- it would
+    // charge for and silently clobber the tile/bridge state of the first
+    // bridge.
+    let money_before_second = kernel.world.companies[&company_id].money;
+    command_queue.submit(
+        3,
+        company_id,
+        Command::BuildBridge {
+            company_id,
+            start_tile: TileIndex::new(10, 10),
+            end_tile: TileIndex::new(13, 10),
+            transport_mode: TransportMode::Rail,
+            bridge_type: BridgeType::SteelGirder,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(
+        kernel.world.bridges.len(),
+        1,
+        "a bridge rejected for occupying already-bridged tiles must not create a second bridge"
+    );
+    assert_eq!(
+        kernel.world.companies[&company_id].money, money_before_second,
+        "a rejected BuildBridge must leave the company's balance EXACTLY unchanged"
+    );
+}
+
+#[test]
+fn build_tunnel_over_an_existing_tunnel_is_rejected_and_costs_nothing_via_microkernel() {
+    let mut kernel = Microkernel::new(MapSize::new(32, 32));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let seed_company_id = CompanyID(0);
+    command_queue.submit(
+        1,
+        seed_company_id,
+        Command::CreateCompany {
+            name: "Tunnel Co".into(),
+            money: Money(500_000),
+            color: 0x9900FF,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+    let company_id = *kernel
+        .world
+        .companies
+        .keys()
+        .next()
+        .expect("company must exist");
+    carve_tunnel_terrain(&mut kernel.world.map);
+
+    // First tunnel: must succeed normally.
+    command_queue.submit(
+        2,
+        company_id,
+        Command::BuildTunnel {
+            company_id,
+            start_tile: TileIndex::new(11, 15),
+            end_tile: Some(TileIndex::new(14, 15)),
+            transport_mode: TransportMode::Rail,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+    assert_eq!(kernel.world.tunnels.len(), 1, "the first tunnel must have been bored");
+
+    // Second tunnel across the EXACT SAME tiles: `Simulator::
+    // process_command_unified`'s `BuildTunnel` arm rejects this via its
+    // `tile_to_bridge`/`tile_to_tunnel` occupancy check, which the
+    // microkernel path previously had no equivalent of at all.
+    let money_before_second = kernel.world.companies[&company_id].money;
+    command_queue.submit(
+        3,
+        company_id,
+        Command::BuildTunnel {
+            company_id,
+            start_tile: TileIndex::new(11, 15),
+            end_tile: Some(TileIndex::new(14, 15)),
+            transport_mode: TransportMode::Rail,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(
+        kernel.world.tunnels.len(),
+        1,
+        "a tunnel rejected for occupying already-bored tiles must not create a second tunnel"
+    );
+    assert_eq!(
+        kernel.world.companies[&company_id].money, money_before_second,
+        "a rejected BuildTunnel must leave the company's balance EXACTLY unchanged"
+    );
+}

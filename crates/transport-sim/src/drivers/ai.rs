@@ -205,6 +205,7 @@ impl SubsystemDriver for AiCompanyDriver {
                     );
 
                     let vid = VehicleID((ctx.world.vehicles.len() + 1) as u32);
+                    let train_def = TrainEngineDef::default_steam();
                     let mut train = Vehicle::new(
                         vid,
                         self.company_id,
@@ -214,11 +215,21 @@ impl SubsystemDriver for AiCompanyDriver {
                         ord_id,
                     );
                     train.state = VehicleState::Traveling;
+                    // Dates and prices this vehicle from the SAME
+                    // `TrainEngineDef` its consist is built with below (cost
+                    // 8000, running_cost 120), not the generic `world.engines`
+                    // lookup `EngineID(1)` would hit (the Ship entry there):
+                    // without this, this AI-purchased train would run for
+                    // the Ship's Money(20)/period rather than the train's
+                    // Money(120)/period once `running_costs::
+                    // periodic_running_costs` ticks it.
+                    train.purchase_price = train_def.cost;
+                    train.running_cost_basis = train_def.running_cost;
                     ctx.world.vehicles.insert(vid, train);
 
                     let mut consist = TrainConsist::new(
                         vid,
-                        TrainEngineDef::default_steam(),
+                        train_def,
                         tile_a,
                         Track::X,
                     );

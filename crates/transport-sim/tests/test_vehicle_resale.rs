@@ -103,6 +103,85 @@ fn selling_a_new_vehicle_returns_the_resale_value_and_removes_it() {
     assert!(!sim.world.road_vehicles.contains_key(&vehicle_id));
 }
 
+/// Regression: `world.engines` (the generic per-mode engine table) has NEVER
+/// held an entry for any aircraft `EngineID` (`AircraftDef::default_propeller`
+/// etc. use `EngineID(10)`/`11`/`12`, seeded nowhere in `World::new`). Before
+/// this fix, `Command::SellVehicle`'s handler priced resale by looking up
+/// `world.engines.get(&vehicle.engine_id)` for every kind; that lookup always
+/// MISSED for an aircraft, `unwrap_or(Money::ZERO)` kicked in, and
+/// `resale_value(0, _)` is `Money(0)` -- a company that paid `Money(22_000)`
+/// for this aircraft recovered nothing at all when selling it. This test
+/// would have caught that: it pins a NONZERO, hand-computed resale value,
+/// not merely "the sale succeeded" (the pre-existing
+/// `selling_an_aircraft_releases_its_gate_reservation` test below only ever
+/// checked the gate, never the money).
+#[test]
+fn selling_an_aircraft_returns_a_nonzero_hand_computed_resale_value() {
+    use transport_sim::CommandSuccess;
+    use transport_types::aviation::{AircraftType, AirportType};
+    use transport_types::TileIndex;
+
+    let mut sim = Simulator::new(MapSize::new(64, 64));
+    let company_id = CompanyID(1);
+    sim.world.companies.insert(
+        company_id,
+        Company::new(company_id, "Skyward Resale Co".into(), Money(500_000), 0x00FF00),
+    );
+
+    let airport_id = match sim.process_command(Command::BuildAirport {
+        company_id,
+        top_left: TileIndex::new(2, 2),
+        airport_type: AirportType::SmallAirfield,
+    }) {
+        CommandResult::Success(CommandSuccess::AirportBuilt { airport_id, .. }) => airport_id,
+        other => panic!("expected an airport, got {other:?}"),
+    };
+
+    let vehicle_id = match sim.process_command(Command::PurchaseAircraft {
+        company_id,
+        airport_id,
+        aircraft_type: AircraftType::SmallPropeller,
+    }) {
+        CommandResult::Success(CommandSuccess::AircraftPurchased(id)) => id,
+        other => panic!("expected an aircraft purchase, got {other:?}"),
+    };
+
+    // `AircraftDef::default_propeller`: cost `Money(22_000)`. Sold
+    // immediately after purchase, so age_periods == 0:
+    // depreciated_value(22_000, 0) == 22_000 (no decay yet), and
+    // resale_value = 22_000 * RESALE_PERMILLE(800) / 1000 == 17_600.
+    let expected_proceeds = Money(17_600);
+    let before_sale = sim.world.companies[&company_id].money;
+
+    let result = sim.process_command(Command::SellVehicle {
+        company_id,
+        vehicle_id,
+    });
+
+    match result {
+        CommandResult::Success(CommandSuccess::VehicleSold {
+            vehicle_id: sold_id,
+            proceeds,
+        }) => {
+            assert_eq!(sold_id, vehicle_id);
+            assert_eq!(
+                proceeds, expected_proceeds,
+                "an aircraft's resale proceeds must be computed from its OWN \
+                 AircraftDef price (22_000), never Money(0) from a missing \
+                 `world.engines` lookup"
+            );
+            assert!(proceeds > Money::ZERO);
+        }
+        other => panic!("expected a sale, got {other:?}"),
+    }
+    assert_eq!(
+        sim.world.companies[&company_id].money,
+        before_sale.saturating_add(expected_proceeds)
+    );
+    assert!(!sim.world.vehicles.contains_key(&vehicle_id));
+    assert!(!sim.world.aircraft.contains_key(&vehicle_id));
+}
+
 /// Selling an aircraft must release the airport gate it holds.
 ///
 /// `Airport::gate_occupied` slots are only ever cleared by
@@ -164,12 +243,25 @@ fn selling_an_aircraft_releases_its_gate_reservation() {
         CommandResult::Failure(CommandFailure::CapacityExceeded)
     );
 
-    // Sell the first aircraft, freeing its gate.
+    // Sell the first aircraft, freeing its gate. Also assert the proceeds
+    // are nonzero (see `selling_an_aircraft_returns_a_nonzero_hand_computed_
+    // resale_value` above for the hand-computed literal this test doesn't
+    // repeat): before the fix, every aircraft resale silently paid
+    // `Money(0)` because `world.engines` has no entry for any aircraft
+    // `EngineID`, and this test previously never checked the money at all.
     let sale = sim.process_command(Command::SellVehicle {
         company_id,
         vehicle_id: first_vehicle_id,
     });
-    assert!(matches!(sale, CommandResult::Success(_)));
+    match &sale {
+        CommandResult::Success(CommandSuccess::VehicleSold { proceeds, .. }) => {
+            assert!(
+                *proceeds > Money::ZERO,
+                "selling an aircraft must recover a nonzero amount, got {proceeds:?}"
+            );
+        }
+        other => panic!("expected a sale, got {other:?}"),
+    }
     assert!(!sim.world.aircraft.contains_key(&first_vehicle_id));
     assert!(sim.world.airports[&airport_id]
         .gate_occupied

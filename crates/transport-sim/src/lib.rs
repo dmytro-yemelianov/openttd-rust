@@ -1122,12 +1122,41 @@ impl Simulator {
                 if !self.world.map.size().is_valid_index(*position) {
                     return CommandResult::Failure(CommandFailure::OutOfBounds(*position));
                 }
-                let cost = self
-                    .world
-                    .engines
-                    .get(engine_id)
-                    .map(|e| e.cost)
-                    .unwrap_or(Money(5000));
+                // Cost AND running-cost basis, from the concrete
+                // engine/def this vehicle will actually be built with --
+                // NOT a blind `world.engines.get(engine_id)` lookup for
+                // every kind. `world.engines` only ever held Ship and
+                // RoadVehicle entries; a `Train` purchase always instantiates
+                // `TrainEngineDef::default_steam()` below regardless of
+                // `engine_id` (trains have no model-selection wiring yet), so
+                // it must be charged and dated from THAT def (cost 8000,
+                // running_cost 120) -- not from whatever `world.engines`
+                // happens to hold at the numeric `engine_id` the caller
+                // passed (`EngineID(1)` collides with the Ship entry there:
+                // cost 5000, running_cost 20). Ship and RoadVehicle keep the
+                // `world.engines` lookup unchanged: `RoadVehicleDef`'s
+                // defaults (101/102/103) already match it exactly, and Ship
+                // has no dedicated def at all.
+                let train_def = if *kind == transport_types::enum_::VehicleKind::Train {
+                    Some(transport_world::train::TrainEngineDef::default_steam())
+                } else {
+                    None
+                };
+                let (cost, running_cost_basis) = match &train_def {
+                    Some(def) => (def.cost, def.running_cost),
+                    None => (
+                        self.world
+                            .engines
+                            .get(engine_id)
+                            .map(|e| e.cost)
+                            .unwrap_or(Money(5000)),
+                        self.world
+                            .engines
+                            .get(engine_id)
+                            .map(|e| e.running_cost)
+                            .unwrap_or(Money::ZERO),
+                    ),
+                };
                 let company = match self.world.companies.get_mut(company_id) {
                     Some(c) => c,
                     None => {
@@ -1164,9 +1193,11 @@ impl Simulator {
                     *order_list_id,
                 );
                 vehicle.built_at = self.world.tick;
+                vehicle.purchase_price = cost;
+                vehicle.running_cost_basis = running_cost_basis;
                 self.world.vehicles.insert(vehicle_id, vehicle);
 
-                if *kind == transport_types::enum_::VehicleKind::Train {
+                if let Some(def) = train_def {
                     let track = self
                         .world
                         .map
@@ -1181,12 +1212,8 @@ impl Simulator {
                             }
                         })
                         .unwrap_or(transport_types::Track::X);
-                    let consist = transport_world::train::TrainConsist::new(
-                        vehicle_id,
-                        transport_world::train::TrainEngineDef::default_steam(),
-                        *position,
-                        track,
-                    );
+                    let consist =
+                        transport_world::train::TrainConsist::new(vehicle_id, def, *position, track);
                     self.world.train_consists.insert(vehicle_id, consist);
                 }
 
@@ -1219,12 +1246,7 @@ impl Simulator {
                         "vehicle {vehicle_id:?} is not owned by company {company_id:?}"
                     )));
                 }
-                let purchase_price = self
-                    .world
-                    .engines
-                    .get(&vehicle.engine_id)
-                    .map(|e| e.cost)
-                    .unwrap_or(Money::ZERO);
+                let purchase_price = running_costs::vehicle_purchase_price(&self.world, &vehicle);
                 let age = running_costs::age_periods(self.world.tick, vehicle.built_at);
                 let proceeds = transport_economy::costs::resale_value(purchase_price, age);
 
@@ -2457,6 +2479,13 @@ impl Simulator {
                     orders: order_list_id,
                     next_waypoint: None,
                     built_at: self.world.tick,
+                    // From the SAME `AircraftDef` this consist was just
+                    // built with -- NOT `world.engines`, which has never had
+                    // an entry for any aircraft `EngineID` (10/11/12): that
+                    // gap is exactly why resale and running costs for
+                    // aircraft were broken before this field existed.
+                    purchase_price: def.cost,
+                    running_cost_basis: def.running_cost,
                 };
 
                 self.world.order_lists.insert(order_list_id, Vec::new());
