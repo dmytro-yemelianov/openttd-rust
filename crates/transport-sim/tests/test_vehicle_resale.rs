@@ -1,0 +1,182 @@
+use transport_sim::{Command, CommandResult, Simulator};
+use transport_types::unit::Money;
+use transport_types::{CompanyID, VehicleID};
+use transport_world::map::MapSize;
+use transport_world::Company;
+
+#[test]
+fn selling_an_unknown_vehicle_fails_and_changes_nothing() {
+    let mut sim = Simulator::new(MapSize::new(32, 32));
+    let company_id = CompanyID(1);
+    sim.world.companies.insert(
+        company_id,
+        Company::new(company_id, "Dealer Co".into(), Money(10_000), 0x00FF00),
+    );
+
+    let before = sim.world.companies[&company_id].money;
+    // `process_command` takes the command by value (lib.rs:807); the `&Command`
+    // form is `process_command_unified` (lib.rs:898).
+    let result = sim.process_command(Command::SellVehicle {
+        company_id,
+        vehicle_id: VehicleID(999),
+    });
+
+    assert!(matches!(result, CommandResult::Failure(_)));
+    assert_eq!(sim.world.companies[&company_id].money, before);
+    assert!(sim.world.vehicles.is_empty());
+}
+
+#[test]
+fn selling_a_new_vehicle_returns_the_resale_value_and_removes_it() {
+    use transport_types::enum_::VehicleKind;
+    use transport_types::{EngineID, TileIndex};
+    use transport_world::definitions::Engine;
+
+    let mut sim = Simulator::new(MapSize::new(32, 32));
+    let company_id = CompanyID(1);
+    sim.world.companies.insert(
+        company_id,
+        Company::new(company_id, "Dealer Co".into(), Money(100_000), 0x00FF00),
+    );
+
+    let engine_id = EngineID(1);
+    let engine_cost = Money(20_000);
+    let engine = Engine::new(
+        engine_id,
+        "Test Hauler".into(),
+        VehicleKind::RoadVehicle,
+        300,
+        2_000,
+        20,
+        transport_types::unit::Speed(80.0),
+        engine_cost,
+        Money(50),
+        vec![],
+        1950,
+        None,
+    );
+    sim.world.engines.insert(engine_id, engine);
+
+    let order_list_id = match sim.process_command(Command::CreateOrderList {}) {
+        CommandResult::Success(transport_sim::CommandSuccess::OrderListCreated(id)) => id,
+        other => panic!("expected an order list, got {other:?}"),
+    };
+
+    let vehicle_id = match sim.process_command(Command::PurchaseVehicle {
+        company_id,
+        engine_id,
+        kind: VehicleKind::RoadVehicle,
+        position: TileIndex::new(4, 4),
+        order_list_id,
+    }) {
+        CommandResult::Success(transport_sim::CommandSuccess::VehiclePurchased(id)) => id,
+        other => panic!("expected a purchase, got {other:?}"),
+    };
+
+    // Sold immediately after purchase, so age_periods == 0: no ticks have
+    // elapsed, so depreciated_value(20_000, 0) == 20_000 (book value equals
+    // purchase price at age zero). resale_value is the dealer's cut applied
+    // to book value: 20_000 * RESALE_PERMILLE(800) / 1000 = 16_000.
+    let expected_proceeds = Money(16_000);
+
+    let after_purchase = sim.world.companies[&company_id].money;
+    let result = sim.process_command(Command::SellVehicle {
+        company_id,
+        vehicle_id,
+    });
+
+    match result {
+        CommandResult::Success(transport_sim::CommandSuccess::VehicleSold {
+            vehicle_id: sold_id,
+            proceeds,
+        }) => {
+            assert_eq!(sold_id, vehicle_id);
+            assert_eq!(proceeds, expected_proceeds);
+        }
+        other => panic!("expected a sale, got {other:?}"),
+    }
+    assert_eq!(
+        sim.world.companies[&company_id].money,
+        after_purchase.saturating_add(expected_proceeds)
+    );
+    assert!(!sim.world.vehicles.contains_key(&vehicle_id));
+    assert!(!sim.world.road_vehicles.contains_key(&vehicle_id));
+}
+
+/// Selling an aircraft must release the airport gate it holds.
+///
+/// `Airport::gate_occupied` slots are only ever cleared by
+/// `release_gate(gate_idx, vehicle_id)`, which requires the exact
+/// `VehicleID` that reserved the slot. `PurchaseAircraft` reserves a gate
+/// immediately on purchase (the aircraft starts `ParkedAtGate`), so if
+/// `SellVehicle` removed the aircraft without releasing its gate, that gate
+/// would stay reserved forever -- no vehicle ID that could ever release it
+/// still exists. This test fills every gate at a SmallAirfield (2 gates),
+/// confirms the airport is at capacity, sells one aircraft, and confirms the
+/// freed gate can now be reused by a new purchase. Before the fix in this
+/// task, the final purchase would fail with `CapacityExceeded` even though a
+/// gate had just been vacated.
+#[test]
+fn selling_an_aircraft_releases_its_gate_reservation() {
+    use transport_sim::{CommandFailure, CommandSuccess};
+    use transport_types::aviation::AircraftType;
+    use transport_types::aviation::AirportType;
+    use transport_types::TileIndex;
+
+    let mut sim = Simulator::new(MapSize::new(64, 64));
+    let company_id = CompanyID(1);
+    sim.world.companies.insert(
+        company_id,
+        Company::new(company_id, "Gate Co".into(), Money(500_000), 0x00FF00),
+    );
+
+    let airport_id = match sim.process_command(Command::BuildAirport {
+        company_id,
+        top_left: TileIndex::new(2, 2),
+        airport_type: AirportType::SmallAirfield,
+    }) {
+        CommandResult::Success(CommandSuccess::AirportBuilt { airport_id, .. }) => airport_id,
+        other => panic!("expected an airport, got {other:?}"),
+    };
+    // SmallAirfield has exactly 2 gates.
+    assert_eq!(sim.world.airports[&airport_id].gate_tiles.len(), 2);
+
+    let purchase_one = |sim: &mut Simulator| match sim.process_command(Command::PurchaseAircraft {
+        company_id,
+        airport_id,
+        aircraft_type: AircraftType::SmallPropeller,
+    }) {
+        CommandResult::Success(CommandSuccess::AircraftPurchased(id)) => id,
+        other => panic!("expected an aircraft purchase, got {other:?}"),
+    };
+
+    let first_vehicle_id = purchase_one(&mut sim);
+    let _second_vehicle_id = purchase_one(&mut sim);
+
+    // Both gates are now occupied: a third purchase must fail.
+    let overflow = sim.process_command(Command::PurchaseAircraft {
+        company_id,
+        airport_id,
+        aircraft_type: AircraftType::SmallPropeller,
+    });
+    assert_eq!(
+        overflow,
+        CommandResult::Failure(CommandFailure::CapacityExceeded)
+    );
+
+    // Sell the first aircraft, freeing its gate.
+    let sale = sim.process_command(Command::SellVehicle {
+        company_id,
+        vehicle_id: first_vehicle_id,
+    });
+    assert!(matches!(sale, CommandResult::Success(_)));
+    assert!(!sim.world.aircraft.contains_key(&first_vehicle_id));
+    assert!(sim.world.airports[&airport_id]
+        .gate_occupied
+        .iter()
+        .all(|slot| *slot != Some(first_vehicle_id)));
+
+    // The freed gate must now be usable by a new purchase.
+    let third_vehicle_id = purchase_one(&mut sim);
+    assert_ne!(third_vehicle_id, first_vehicle_id);
+}

@@ -8,5 +8,6 @@ serde = { version = "1.0", features = ["derive"] }
 transport-types = { path = "../transport-types" }
 transport-world = { path = "../transport-world" }
 transport-sim = { path = "../transport-sim" }
+transport-economy = { path = "../transport-economy" }
 transport-people = { path = "../transport-people" }
 thiserror = "1.0"

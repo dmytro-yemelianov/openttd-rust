@@ -66,6 +66,10 @@ pub enum CommandSuccess {
     CompanyCreated(CompanyID),
     StationBuilt(StationID),
     VehiclePurchased(VehicleID),
+    VehicleSold {
+        vehicle_id: VehicleID,
+        proceeds: Money,
+    },
     OrderListCreated(OrderListID),
     OrderAdded,
     OrderDeleted,
@@ -584,6 +588,11 @@ pub enum Command {
         position: TileIndex,
         order_list_id: OrderListID,
     },
+    /// Sell a vehicle back for its resale value
+    SellVehicle {
+        company_id: CompanyID,
+        vehicle_id: VehicleID,
+    },
     /// Create an order list
     CreateOrderList {},
     /// Add an order to an order list
@@ -710,6 +719,7 @@ impl Command {
             Command::CreateCompany { .. } => "CreateCompany",
             Command::BuildStation { .. } => "BuildStation",
             Command::PurchaseVehicle { .. } => "PurchaseVehicle",
+            Command::SellVehicle { .. } => "SellVehicle",
             Command::CreateOrderList { .. } => "CreateOrderList",
             Command::AddOrderToList { .. } => "AddOrderToList",
             Command::DeleteOrderFromList { .. } => "DeleteOrderFromList",
@@ -1076,6 +1086,75 @@ impl Simulator {
                 }
 
                 CommandResult::Success(CommandSuccess::VehiclePurchased(vehicle_id))
+            }
+            Command::SellVehicle {
+                company_id,
+                vehicle_id,
+            } => {
+                let vehicle = match self.world.vehicles.get(vehicle_id) {
+                    Some(v) => v.clone(),
+                    None => {
+                        return CommandResult::Failure(CommandFailure::VehicleNotFound(*vehicle_id))
+                    }
+                };
+                if vehicle.company_id != *company_id {
+                    return CommandResult::Failure(CommandFailure::InvalidPlacement(format!(
+                        "vehicle {vehicle_id:?} is not owned by company {company_id:?}"
+                    )));
+                }
+                let purchase_price = self
+                    .world
+                    .engines
+                    .get(&vehicle.engine_id)
+                    .map(|e| e.cost)
+                    .unwrap_or(Money::ZERO);
+                let age = running_costs::age_periods(self.world.tick, vehicle.built_at);
+                let proceeds = transport_economy::costs::resale_value(purchase_price, age);
+
+                let company = match self.world.companies.get_mut(company_id) {
+                    Some(c) => c,
+                    None => {
+                        return CommandResult::Failure(CommandFailure::CompanyNotFound(
+                            *company_id,
+                        ))
+                    }
+                };
+                company.money = company.money.saturating_add(proceeds);
+
+                // Remove the vehicle from every collection keyed on `VehicleID`.
+                self.world.vehicles.remove(vehicle_id);
+                self.world.train_consists.remove(vehicle_id);
+                self.world.road_vehicles.remove(vehicle_id);
+                self.world.aircraft.remove(vehicle_id);
+
+                // Release any airport runway/gate reservation this vehicle
+                // held. `Airport::runway_reserved`/`gate_occupied` slots are
+                // cleared only by `release_runway`/`release_gate`, which
+                // require this exact `VehicleID` -- so without this, selling
+                // an aircraft that is parked at a gate (true of every
+                // aircraft immediately after `PurchaseAircraft`, which
+                // reserves a gate on creation) or holding a runway
+                // reservation mid-flight would leave that slot permanently
+                // stuck: nothing can ever again call release with a
+                // `VehicleID` that no longer exists in `world.aircraft`, so
+                // the slot would refuse every future aircraft forever.
+                for airport in self.world.airports.values_mut() {
+                    for slot in airport.runway_reserved.iter_mut() {
+                        if *slot == Some(*vehicle_id) {
+                            *slot = None;
+                        }
+                    }
+                    for slot in airport.gate_occupied.iter_mut() {
+                        if *slot == Some(*vehicle_id) {
+                            *slot = None;
+                        }
+                    }
+                }
+
+                CommandResult::Success(CommandSuccess::VehicleSold {
+                    vehicle_id: *vehicle_id,
+                    proceeds,
+                })
             }
             Command::CreateOrderList {} => {
                 let id = match self.next_order_list_id_checked() {

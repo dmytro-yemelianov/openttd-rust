@@ -303,6 +303,126 @@ fn test_api_driver_microkernel_integration() {
     }
 }
 
+/// `ApiSubsystemDriver::execute_command` (the microkernel command path used
+/// by transport-api, transport-orm and the AI driver) is a second, entirely
+/// separate implementation of every `Command` from `Simulator`'s own
+/// `process_command_unified`. Adding `Command::SellVehicle` to the shared
+/// enum in `transport-sim` forces both match statements to handle it; this
+/// test exercises the `transport-api` copy specifically, since
+/// `test_vehicle_resale.rs` in `transport-sim` only covers the other one.
+#[test]
+fn test_sell_vehicle_via_microkernel_command_queue() {
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let company_id = CompanyID(1);
+    command_queue.submit(
+        1,
+        company_id,
+        Command::CreateCompany {
+            name: "Resale Corp".into(),
+            money: Money(50_000),
+            color: 0x00FF00,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    let orders_id = OrderListID(1);
+    kernel.world.order_lists.insert(orders_id, Vec::new());
+
+    // EngineID(1) is the "Coastal Cargo Vessel" seeded by `World::new`, cost
+    // Money(5000).
+    command_queue.submit(
+        2,
+        company_id,
+        Command::PurchaseVehicle {
+            company_id,
+            engine_id: EngineID(1),
+            kind: transport_types::enum_::VehicleKind::Ship,
+            position: TileIndex::new(3, 5),
+            order_list_id: orders_id,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(kernel.world.vehicles.len(), 1);
+    let vehicle_id = VehicleID(1);
+    assert!(kernel.world.vehicles.contains_key(&vehicle_id));
+    let money_after_purchase = kernel.world.companies[&company_id].money;
+
+    // Sold one tick after purchase: age_periods == 0 (well under the 100
+    // ticks in one economy period), so depreciated_value(5000, 0) == 5000
+    // and resale_value = 5000 * RESALE_PERMILLE(800) / 1000 == 4000.
+    let expected_proceeds = Money(4_000);
+
+    command_queue.submit(
+        3,
+        company_id,
+        Command::SellVehicle {
+            company_id,
+            vehicle_id,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert!(!kernel.world.vehicles.contains_key(&vehicle_id));
+    assert_eq!(
+        kernel.world.companies[&company_id].money,
+        money_after_purchase.saturating_add(expected_proceeds)
+    );
+}
+
+/// Selling an unowned/unknown vehicle through the microkernel command path
+/// must not mutate the world: no such command failure type exists on this
+/// path (unlike `Simulator::process_command_unified`, which returns a typed
+/// `CommandResult::Failure`), so `ApiSubsystemDriver::execute_command` simply
+/// discards it -- but "discards" must mean "touches nothing", not "does
+/// something silently wrong".
+#[test]
+fn test_selling_an_unknown_vehicle_via_microkernel_changes_nothing() {
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+
+    let company_id = CompanyID(1);
+    command_queue.submit(
+        1,
+        company_id,
+        Command::CreateCompany {
+            name: "Resale Corp".into(),
+            money: Money(50_000),
+            color: 0x00FF00,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+
+    let money_before = kernel.world.companies[&company_id].money;
+    command_queue.submit(
+        2,
+        company_id,
+        Command::SellVehicle {
+            company_id,
+            vehicle_id: VehicleID(999),
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+
+    assert_eq!(kernel.world.companies[&company_id].money, money_before);
+    assert!(kernel.world.vehicles.is_empty());
+}
+
 #[test]
 fn test_command_ingress_exceeding_tick_capacity() {
     let queue = CommandQueue::new();

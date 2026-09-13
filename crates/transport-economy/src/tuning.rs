@@ -81,3 +81,13 @@ pub const RUNNING_COST_AGE_SURCHARGE_CAP_PERMILLE: i64 = 1_000;
 
 /// Running cost charged for a vehicle whose engine declares none.
 pub const MIN_RUNNING_COST: i64 = 1;
+
+/// Value lost per period of age, in permille of the purchase price.
+pub const DEPRECIATION_PER_PERIOD_PERMILLE: i64 = 8;
+
+/// Floor on retained value, in permille. A vehicle is never worth nothing.
+pub const DEPRECIATION_FLOOR_PERMILLE: i64 = 200;
+
+/// Share of depreciated value recovered when selling, in permille. The gap is
+/// the dealer's cut, and it is what makes churning a fleet expensive.
+pub const RESALE_PERMILLE: i64 = 800;

@@ -38,6 +38,32 @@ pub fn running_cost(kind: VehicleKind, engine_running_cost: Money, age_periods: 
     Money(cost.max(tuning::MIN_RUNNING_COST))
 }
 
+/// Book value of a vehicle after `age_periods`, floored at
+/// [`tuning::DEPRECIATION_FLOOR_PERMILLE`] of its purchase price.
+///
+/// Non-increasing in `age_periods`; never negative.
+pub fn depreciated_value(purchase_price: Money, age_periods: u32) -> Money {
+    let lost = (age_periods as i64).saturating_mul(tuning::DEPRECIATION_PER_PERIOD_PERMILLE);
+    let retained = (1_000 - lost).max(tuning::DEPRECIATION_FLOOR_PERMILLE);
+    Money(
+        purchase_price
+            .0
+            .max(0)
+            .saturating_mul(retained)
+            .saturating_div(1_000),
+    )
+}
+
+/// Cash recovered from selling a vehicle: its book value less the dealer's cut.
+pub fn resale_value(purchase_price: Money, age_periods: u32) -> Money {
+    let book = depreciated_value(purchase_price, age_periods);
+    Money(
+        book.0
+            .saturating_mul(tuning::RESALE_PERMILLE)
+            .saturating_div(1_000),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,5 +101,31 @@ mod tests {
     fn non_transport_kinds_are_free() {
         assert_eq!(running_cost(VehicleKind::Effect, Money(500), 10), Money::ZERO);
         assert_eq!(running_cost(VehicleKind::Disaster, Money(500), 10), Money::ZERO);
+    }
+
+    #[test]
+    fn a_new_vehicle_is_worth_its_purchase_price() {
+        assert_eq!(depreciated_value(Money(10_000), 0), Money(10_000));
+    }
+
+    #[test]
+    fn value_falls_with_age() {
+        let young = depreciated_value(Money(10_000), 10);
+        let old = depreciated_value(Money(10_000), 60);
+        assert!(old < young);
+    }
+
+    #[test]
+    fn value_never_falls_below_the_floor() {
+        let ancient = depreciated_value(Money(10_000), 1_000_000);
+        assert_eq!(ancient, Money(2_000));
+    }
+
+    #[test]
+    fn resale_is_less_than_book_value() {
+        let book = depreciated_value(Money(10_000), 20);
+        let resale = resale_value(Money(10_000), 20);
+        assert!(resale < book);
+        assert!(resale > Money::ZERO);
     }
 }

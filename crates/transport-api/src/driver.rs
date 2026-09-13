@@ -3,8 +3,8 @@ use transport_sim::kernel::{DriverError, KernelContext, Phase, SubsystemDriver};
 use transport_sim::Command;
 use transport_types::enum_::VehicleState;
 use transport_types::{
-    CapabilityToken, CompanyID, OrderListID, ServiceId, ServicePriority, StationID, TileIndex,
-    VehicleID,
+    CapabilityToken, CompanyID, Money, OrderListID, ServiceId, ServicePriority, StationID,
+    TileIndex, VehicleID,
 };
 use transport_world::definitions::Station;
 use transport_world::entities::{Company, Vehicle};
@@ -132,6 +132,52 @@ impl ApiSubsystemDriver {
                     position: *position,
                     tick: ctx.tick,
                 });
+            }
+            Command::SellVehicle {
+                company_id,
+                vehicle_id,
+            } => {
+                let vehicle = match ctx.world.vehicles.get(vehicle_id) {
+                    Some(v) => v.clone(),
+                    None => return,
+                };
+                if vehicle.company_id != *company_id {
+                    return;
+                }
+                let purchase_price = ctx
+                    .world
+                    .engines
+                    .get(&vehicle.engine_id)
+                    .map(|e| e.cost)
+                    .unwrap_or(Money::ZERO);
+                let age = transport_sim::running_costs::age_periods(ctx.tick, vehicle.built_at);
+                let proceeds = transport_economy::costs::resale_value(purchase_price, age);
+
+                match ctx.world.companies.get_mut(company_id) {
+                    Some(company) => company.money = company.money.saturating_add(proceeds),
+                    None => return,
+                }
+
+                ctx.world.vehicles.remove(vehicle_id);
+                ctx.world.train_consists.remove(vehicle_id);
+                ctx.world.road_vehicles.remove(vehicle_id);
+                ctx.world.aircraft.remove(vehicle_id);
+
+                // See the matching comment in `transport_sim::process_command_unified`:
+                // an aircraft's gate/runway reservation must be released or it is stuck
+                // forever, since only this exact (now-deleted) `VehicleID` could release it.
+                for airport in ctx.world.airports.values_mut() {
+                    for slot in airport.runway_reserved.iter_mut() {
+                        if *slot == Some(*vehicle_id) {
+                            *slot = None;
+                        }
+                    }
+                    for slot in airport.gate_occupied.iter_mut() {
+                        if *slot == Some(*vehicle_id) {
+                            *slot = None;
+                        }
+                    }
+                }
             }
             Command::CreateOrderList {} => {
                 let id = transport_types::OrderListID((ctx.world.order_lists.len() + 1) as u32);

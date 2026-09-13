@@ -15,6 +15,17 @@ use transport_economy::tuning;
 use transport_types::unit::{Money, Ticks};
 use transport_types::{CompanyID, VehicleID};
 
+/// Age of a vehicle built at `built_at`, in whole economy periods, as of
+/// `tick`.
+///
+/// The single source of truth for this derivation: both
+/// [`periodic_running_costs`] below and `Simulator::process_command_unified`'s
+/// `SellVehicle` handler (which needs the same age to price depreciation)
+/// call this rather than each computing it separately.
+pub fn age_periods(tick: Ticks, built_at: Ticks) -> u32 {
+    tick.0.saturating_sub(built_at.0) / tuning::TICKS_PER_PERIOD
+}
+
 /// Running costs owed by every vehicle in `world` for the period ending at
 /// `tick`.
 ///
@@ -56,9 +67,9 @@ pub fn periodic_running_costs(world: &World, tick: Ticks) -> Vec<(CompanyID, Mon
             .get(&vehicle.engine_id)
             .map(|e| e.running_cost)
             .unwrap_or(Money::ZERO);
-        let age_periods = tick.0.saturating_sub(vehicle.built_at.0) / tuning::TICKS_PER_PERIOD;
+        let age = age_periods(tick, vehicle.built_at);
 
-        let amount = running_cost(vehicle.kind, engine_running_cost, age_periods);
+        let amount = running_cost(vehicle.kind, engine_running_cost, age);
         if amount > Money::ZERO {
             charges.push((vehicle.company_id, amount));
         }
