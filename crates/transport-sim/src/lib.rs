@@ -563,6 +563,30 @@ impl World {
         self.next_cargo_packet_id = transport_types::CargoPacketID(id.0.wrapping_add(1));
         id
     }
+
+    /// Generate the next VehicleID using checked arithmetic, derived from the
+    /// highest existing `VehicleID` rather than `self.vehicles.len()`.
+    ///
+    /// This lives on `World` (not `Simulator`) specifically so it is
+    /// reachable from anywhere holding a `&World` -- including
+    /// `KernelContext::world` in `ApiSubsystemDriver::execute_command`
+    /// (`transport-api`), not only `Simulator::process_command_unified`.
+    /// Both `Command::PurchaseVehicle` handlers must call this rather than
+    /// allocate by length: `Command::SellVehicle` (Task 5) removes vehicles
+    /// from `self.vehicles`, so a length-based scheme reuses an ID still
+    /// held by another live vehicle and silently overwrites it on the next
+    /// purchase.
+    pub fn next_vehicle_id_checked(&self) -> Result<VehicleID, CommandFailure> {
+        let max_id = self.vehicles.keys().map(|id| id.0).max();
+        let next_val = match max_id {
+            None => 0,
+            Some(v) => v.checked_add(1).ok_or(CommandFailure::VehicleIdExhausted)?,
+        };
+        if next_val == VehicleID::INVALID.0 {
+            return Err(CommandFailure::VehicleIdExhausted);
+        }
+        Ok(VehicleID(next_val))
+    }
 }
 
 /// Commands that can be issued to the simulation
@@ -1034,7 +1058,7 @@ impl Simulator {
                         })
                     }
                 };
-                let vehicle_id = match self.next_vehicle_id_checked() {
+                let vehicle_id = match self.world.next_vehicle_id_checked() {
                     Ok(id) => id,
                     Err(f) => return CommandResult::Failure(f),
                 };
@@ -2253,7 +2277,7 @@ impl Simulator {
                     });
                 }
 
-                let vehicle_id = match self.next_vehicle_id_checked() {
+                let vehicle_id = match self.world.next_vehicle_id_checked() {
                     Ok(id) => id,
                     Err(f) => return CommandResult::Failure(f),
                 };
@@ -2338,19 +2362,6 @@ impl Simulator {
             return Err(CommandFailure::StationIdExhausted);
         }
         Ok(StationID(next_val))
-    }
-
-    /// Generate the next VehicleID using checked arithmetic.
-    pub fn next_vehicle_id_checked(&self) -> Result<VehicleID, CommandFailure> {
-        let max_id = self.world.vehicles.keys().map(|id| id.0).max();
-        let next_val = match max_id {
-            None => 0,
-            Some(v) => v.checked_add(1).ok_or(CommandFailure::VehicleIdExhausted)?,
-        };
-        if next_val == VehicleID::INVALID.0 {
-            return Err(CommandFailure::VehicleIdExhausted);
-        }
-        Ok(VehicleID(next_val))
     }
 
     /// Generate the next OrderListID using checked arithmetic.

@@ -114,7 +114,14 @@ impl ApiSubsystemDriver {
                 if !ctx.world.companies.contains_key(company_id) {
                     return;
                 }
-                let vehicle_id = transport_types::VehicleID((ctx.world.vehicles.len() + 1) as u32);
+                // Allocated from the highest existing `VehicleID`, not
+                // `self.vehicles.len()`: `SellVehicle` (Task 5) can shrink
+                // that count, so a length-based ID would collide with (and
+                // silently overwrite via `insert`) a still-owned vehicle.
+                let vehicle_id = match ctx.world.next_vehicle_id_checked() {
+                    Ok(id) => id,
+                    Err(_) => return,
+                };
                 let mut veh = Vehicle::new(
                     vehicle_id,
                     *company_id,

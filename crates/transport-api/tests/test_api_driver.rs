@@ -268,7 +268,7 @@ fn test_api_driver_microkernel_integration() {
 
     match &*events[2] {
         Event::VehiclePurchased { vehicle_id, company_id, .. } => {
-            assert_eq!(*vehicle_id, VehicleID(1));
+            assert_eq!(*vehicle_id, VehicleID(0));
             assert_eq!(*company_id, CompanyID(1));
         }
         _ => panic!("Expected VehiclePurchased in event 2"),
@@ -281,7 +281,7 @@ fn test_api_driver_microkernel_integration() {
             new_tile,
             ..
         } => {
-            assert_eq!(*vehicle_id, VehicleID(1));
+            assert_eq!(*vehicle_id, VehicleID(0));
             assert_eq!(*old_tile, TileIndex::new(3, 5));
             assert_eq!(*new_tile, TileIndex::new(4, 5));
         }
@@ -295,7 +295,7 @@ fn test_api_driver_microkernel_integration() {
             new_tile,
             ..
         } => {
-            assert_eq!(*vehicle_id, VehicleID(1));
+            assert_eq!(*vehicle_id, VehicleID(0));
             assert_eq!(*old_tile, TileIndex::new(4, 5));
             assert_eq!(*new_tile, TileIndex::new(5, 5));
         }
@@ -352,7 +352,10 @@ fn test_sell_vehicle_via_microkernel_command_queue() {
     kernel.tick().unwrap();
 
     assert_eq!(kernel.world.vehicles.len(), 1);
-    let vehicle_id = VehicleID(1);
+    // The first vehicle purchased into an empty world gets VehicleID(0):
+    // `World::next_vehicle_id_checked` (Task 5 fix round 1) allocates from
+    // the highest existing id, starting at 0, not from `vehicles.len() + 1`.
+    let vehicle_id = VehicleID(0);
     assert!(kernel.world.vehicles.contains_key(&vehicle_id));
     let money_after_purchase = kernel.world.companies[&company_id].money;
 
@@ -421,6 +424,152 @@ fn test_selling_an_unknown_vehicle_via_microkernel_changes_nothing() {
 
     assert_eq!(kernel.world.companies[&company_id].money, money_before);
     assert!(kernel.world.vehicles.is_empty());
+}
+
+/// Regression for a critical defect found in Task 5 fix-round-1 review:
+/// `ApiSubsystemDriver::execute_command`'s `Command::PurchaseVehicle` arm
+/// allocated `VehicleID((ctx.world.vehicles.len() + 1) as u32)` -- a
+/// length-based scheme that was harmless while the map only ever grew, but
+/// `Command::SellVehicle` (Task 5) shrinks it. Sequence: purchase 3 vehicles
+/// (ids 1, 2, 3), sell id 2 (`len()` drops to 2), purchase again -- the buggy
+/// scheme computes `len() + 1 == 3`, colliding with the still-owned vehicle
+/// 3 and silently overwriting it via `HashMap::insert`, with no error and no
+/// compensation to the original owner. Fixed by allocating through
+/// `World::next_vehicle_id_checked` (derived from the highest existing
+/// `VehicleID`, the same allocator `Simulator::process_command_unified`
+/// already used) instead of a second, length-based scheme.
+///
+/// Deliberately does **not** hardcode any purchased vehicle's numeric ID: the
+/// buggy length-based scheme and the fixed max-ID-based scheme assign
+/// different absolute numbers for the very first purchase in an empty world
+/// (1 vs. 0), and a test that assumed one particular numbering would not
+/// faithfully exercise the other. Every ID this test cares about is instead
+/// read back from the `Event::VehiclePurchased` the driver itself emits.
+#[test]
+fn test_purchasing_after_a_sale_does_not_reuse_a_live_vehicle_id() {
+    let mut kernel = Microkernel::new(MapSize::new(20, 20));
+    let command_queue = Arc::new(CommandQueue::new());
+    let event_ring = Arc::new(EventRingBuffer::new(32));
+
+    let driver = ApiSubsystemDriver::new(Arc::clone(&command_queue), Arc::clone(&event_ring));
+    kernel.register_driver(driver);
+    let mut consumer = event_ring.consumer();
+
+    let company_id = CompanyID(1);
+    command_queue.submit(
+        1,
+        company_id,
+        Command::CreateCompany {
+            name: "Fleet Co".into(),
+            money: Money(500_000),
+            color: 0x00FF00,
+        },
+        CapabilityToken::System,
+    );
+    kernel.tick().unwrap();
+    consumer.drain_available();
+
+    let orders_id = OrderListID(1);
+    kernel.world.order_lists.insert(orders_id, Vec::new());
+
+    // Purchases a vehicle at position (x, 5) and returns the `VehicleID` the
+    // driver actually assigned it, read back from the `Event::VehiclePurchased`
+    // it emits -- never assumed from a hardcoded literal.
+    fn purchase_at(
+        kernel: &mut Microkernel,
+        command_queue: &CommandQueue,
+        consumer: &mut transport_api::ring::RingConsumer<Event>,
+        seq: u64,
+        company_id: CompanyID,
+        orders_id: OrderListID,
+        x: u16,
+    ) -> VehicleID {
+        command_queue.submit(
+            seq,
+            company_id,
+            Command::PurchaseVehicle {
+                company_id,
+                engine_id: EngineID(1),
+                kind: transport_types::enum_::VehicleKind::Ship,
+                position: TileIndex::new(x, 5),
+                order_list_id: orders_id,
+            },
+            CapabilityToken::Company(company_id),
+        );
+        kernel.tick().unwrap();
+        let (events, _dropped) = consumer.drain_available();
+        events
+            .iter()
+            .find_map(|e| match &**e {
+                Event::VehiclePurchased { vehicle_id, .. } => Some(*vehicle_id),
+                _ => None,
+            })
+            .expect("PurchaseVehicle must emit a VehiclePurchased event")
+    }
+
+    let id1 = purchase_at(&mut kernel, &command_queue, &mut consumer, 10, company_id, orders_id, 1);
+    let id2 = purchase_at(&mut kernel, &command_queue, &mut consumer, 11, company_id, orders_id, 2);
+    let id3 = purchase_at(&mut kernel, &command_queue, &mut consumer, 12, company_id, orders_id, 3);
+    assert_eq!(kernel.world.vehicles.len(), 3);
+    assert!(id1 != id2 && id2 != id3 && id1 != id3, "three purchases must yield three distinct ids");
+
+    let vehicle_3_position_before = kernel.world.vehicles[&id3].position;
+    assert_eq!(vehicle_3_position_before, TileIndex::new(3, 5));
+
+    // Sell the middle vehicle (id2).
+    command_queue.submit(
+        900,
+        company_id,
+        Command::SellVehicle {
+            company_id,
+            vehicle_id: id2,
+        },
+        CapabilityToken::Company(company_id),
+    );
+    kernel.tick().unwrap();
+    consumer.drain_available();
+    assert_eq!(kernel.world.vehicles.len(), 2);
+    assert!(!kernel.world.vehicles.contains_key(&id2));
+
+    // Purchase a fourth vehicle -- must not collide with the still-owned
+    // vehicle id3.
+    let id4 = purchase_at(&mut kernel, &command_queue, &mut consumer, 13, company_id, orders_id, 4);
+
+    // (a) The newly purchased vehicle's ID collides with nothing still alive
+    // (id1, id3) and does not resurrect the sold id2 either.
+    assert_ne!(id4, id1);
+    assert_ne!(id4, id2);
+    assert_ne!(
+        id4, id3,
+        "purchasing after a sale must not reuse a still-owned vehicle's id -- \
+         under the length-based bug, id4 collides with id3"
+    );
+
+    // (c) The world holds the expected number of vehicles: the never-sold
+    // id1, the still-owned id3, and the brand-new id4. Under the bug this is
+    // 2: the new purchase silently overwrites id3's map entry instead of
+    // adding a new one.
+    assert_eq!(
+        kernel.world.vehicles.len(),
+        3,
+        "selling the middle vehicle then purchasing a new one must yield 3 \
+         live vehicles (id1, id3, and the new one), not silently merge the \
+         new purchase into an existing vehicle's slot"
+    );
+
+    // (b) id3 -- never sold -- must still be present and unchanged.
+    let vehicle_3 = kernel
+        .world
+        .vehicles
+        .get(&id3)
+        .expect("id3 was never sold and must still be present");
+    assert_eq!(
+        vehicle_3.position, vehicle_3_position_before,
+        "id3's data must be untouched by a later purchase -- under the bug, \
+         a length-based VehicleID allocator reuses id3 and this vehicle's \
+         entry is silently overwritten by the newly purchased one"
+    );
+    assert_eq!(kernel.world.vehicles[&id4].position, TileIndex::new(4, 5));
 }
 
 #[test]
