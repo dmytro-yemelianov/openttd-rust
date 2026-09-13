@@ -85,10 +85,25 @@ impl ApiSubsystemDriver {
                 if !ctx.world.companies.contains_key(company_id) || tiles.is_empty() {
                     return;
                 }
-                // Same per-tile cost, same no-mutation-on-failure guarantee as
-                // `Simulator::process_command_unified`'s `BuildStation` arm;
-                // see the matching comment on `BuildBridge` in this file for
-                // why this path discards rather than returns a typed failure.
+                // Mirrors `Simulator::process_command_unified`'s `BuildStation`
+                // arm: EVERY tile must be validated -- in bounds and not
+                // already station-occupied -- BEFORE any cost is computed or
+                // charged (Task 7c, Problem 1: a prior version of this arm
+                // charged the full per-tile cost first and only then silently
+                // skipped invalid tiles while still mutating, so a company
+                // paid for a station that was never, or only partially,
+                // built). See the matching comment on `BuildBridge` in this
+                // file for why this path discards rather than returns a typed
+                // failure.
+                for t in tiles {
+                    if !ctx.world.map.size().is_valid_index(*t) {
+                        return;
+                    }
+                    if ctx.world.tile_to_station.contains_key(t) || ctx.world.map.station_at(*t).is_some()
+                    {
+                        return;
+                    }
+                }
                 let cost = Money(
                     transport_economy::costs::construction_cost(
                         transport_economy::costs::ConstructionKind::Station,
@@ -110,10 +125,8 @@ impl ApiSubsystemDriver {
                 st.company_id = Some(*company_id);
 
                 for tile in tiles {
-                    if ctx.world.map.size().is_valid_index(*tile) {
-                        let _ = ctx.world.map.set_station_at(*tile, station_id, Some(*company_id));
-                        ctx.world.tile_to_station.insert(*tile, station_id);
-                    }
+                    let _ = ctx.world.map.set_station_at(*tile, station_id, Some(*company_id));
+                    ctx.world.tile_to_station.insert(*tile, station_id);
                 }
                 ctx.world.stations.insert(station_id, st);
                 self.event_ring.push(Event::StationBuilt {
@@ -132,6 +145,19 @@ impl ApiSubsystemDriver {
                 order_list_id,
             } => {
                 if !ctx.world.companies.contains_key(company_id) {
+                    return;
+                }
+                // Mirrors `Simulator::process_command_unified`'s
+                // `PurchaseVehicle` arm: the order list must exist and the
+                // spawn position must be in bounds BEFORE any cost is
+                // computed or charged (Task 7c, Problem 1: a prior version of
+                // this arm validated neither, so an unknown `order_list_id`
+                // -- or an out-of-bounds `position` -- still cost the
+                // engine's full price and produced no vehicle).
+                if !ctx.world.order_lists.contains_key(order_list_id) {
+                    return;
+                }
+                if !ctx.world.map.size().is_valid_index(*position) {
                     return;
                 }
                 // Same cost derivation, same no-mutation-on-failure guarantee
@@ -364,7 +390,28 @@ impl ApiSubsystemDriver {
                 if !ctx.world.companies.contains_key(company_id) {
                     return;
                 }
+                // Same flat cost, same no-mutation-on-failure guarantee as
+                // `Simulator::process_command_unified`'s `BuildSignal` arm
+                // (Task 7c, Problem 2: this was one of four commands
+                // executing for free through this path). Affordability is
+                // checked before attempting the mutation, but the charge
+                // itself is only applied once `build_signal` actually
+                // succeeds. See the matching comment on `BuildBridge` in this
+                // file for why this path discards rather than returns a
+                // typed failure.
+                let cost = Money(50);
+                let can_afford = ctx
+                    .world
+                    .companies
+                    .get(company_id)
+                    .map(|c| c.money.0 >= cost.0)
+                    .unwrap_or(false);
+                if !can_afford {
+                    return;
+                }
                 if ctx.world.map.build_signal(*tile, *signal, *one_way).is_ok() {
+                    let company = ctx.world.companies.get_mut(company_id).unwrap();
+                    company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
                     self.event_ring.push(Event::SignalBuilt {
                         company_id: *company_id,
                         tile: *tile,
@@ -379,29 +426,59 @@ impl ApiSubsystemDriver {
                 vehicle_id,
                 wagon_def,
             } => {
+                // Cost derivation mirrors `Simulator::process_command_unified`'s
+                // `AttachWagon` arm exactly: the wagon definition's own
+                // declared `cost` (Task 7c, Problem 2: this was one of four
+                // commands executing for free through this path). The ORDER
+                // of checks does NOT mirror that arm, though: there, the
+                // wagon's cost is charged before `vehicle_id` is confirmed to
+                // be a live train consist, so an unknown `vehicle_id` is a
+                // paid no-op on the Simulator path too (see the task report --
+                // that is a pre-existing bug on the reference path, reported
+                // there rather than fixed). This arm validates the consist
+                // exists FIRST, so a rejected command here costs nothing and
+                // mutates nothing, per this task's ordering requirement.
                 if !ctx.world.companies.contains_key(company_id) {
                     return;
                 }
-                if let Some(consist) = ctx.world.train_consists.get_mut(vehicle_id) {
-                    let (last_pos, last_track) = consist
-                        .wagons
-                        .last()
-                        .map(|w| (w.position, w.track))
-                        .unwrap_or_else(|| {
-                            let pos = ctx
-                                .world
-                                .vehicles
-                                .get(vehicle_id)
-                                .map(|v| v.position)
-                                .unwrap_or(transport_types::TileIndex::new(0, 0));
-                            (pos, consist.current_track)
-                        });
-                    consist.wagons.push(transport_world::train::TrainWagon::new(
-                        wagon_def.clone(),
-                        last_pos,
-                        last_track,
-                    ));
+                if !ctx.world.train_consists.contains_key(vehicle_id) {
+                    return;
                 }
+                let cost = wagon_def.cost;
+                let can_afford = ctx
+                    .world
+                    .companies
+                    .get(company_id)
+                    .map(|c| c.money.0 >= cost.0)
+                    .unwrap_or(false);
+                if !can_afford {
+                    return;
+                }
+                let company = ctx.world.companies.get_mut(company_id).unwrap();
+                company.money = match company.money.sub_checked(cost) {
+                    Ok(m) => m,
+                    Err(_) => return,
+                };
+
+                let consist = ctx.world.train_consists.get_mut(vehicle_id).unwrap();
+                let (last_pos, last_track) = consist
+                    .wagons
+                    .last()
+                    .map(|w| (w.position, w.track))
+                    .unwrap_or_else(|| {
+                        let pos = ctx
+                            .world
+                            .vehicles
+                            .get(vehicle_id)
+                            .map(|v| v.position)
+                            .unwrap_or(transport_types::TileIndex::new(0, 0));
+                        (pos, consist.current_track)
+                    });
+                consist.wagons.push(transport_world::train::TrainWagon::new(
+                    wagon_def.clone(),
+                    last_pos,
+                    last_track,
+                ));
             }
             Command::BuildRoad {
                 company_id,
@@ -463,6 +540,37 @@ impl ApiSubsystemDriver {
                 if !ctx.world.companies.contains_key(company_id) {
                     return;
                 }
+                // Same flat cost as `Simulator::process_command_unified`'s
+                // `BuildRoadStop` arm (Task 7c, Problem 2: this was one of
+                // four commands executing for free through this path). The
+                // ORDER of checks improves on that arm, though: there, the
+                // backing `Station` is created/mutated BEFORE
+                // `Map::build_road_stop` is even called, so an ultimately
+                // invalid placement can still mutate `world.stations` (see
+                // the task report -- reported, not fixed, since it is on the
+                // Simulator side). Here, the tile is validated against
+                // `build_road_stop`'s own accepted tile kinds FIRST, so a
+                // rejected command touches neither `world.stations` nor the
+                // company's money.
+                let tile_buildable = matches!(
+                    ctx.world.map.get(*tile).map(|t| t.base.kind),
+                    Some(transport_types::enum_::TileKind::Road)
+                        | Some(transport_types::enum_::TileKind::Clear)
+                        | Some(transport_types::enum_::TileKind::Grass)
+                );
+                if !tile_buildable {
+                    return;
+                }
+                let cost = Money(250);
+                let company = match ctx.world.companies.get_mut(company_id) {
+                    Some(c) => c,
+                    None => return,
+                };
+                if company.money.0 < cost.0 {
+                    return;
+                }
+                company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
+
                 let mut existing_station_id = None;
                 for (&sid, station) in &ctx.world.stations {
                     if station.company_id == Some(*company_id) {
@@ -498,6 +606,10 @@ impl ApiSubsystemDriver {
                         sid
                     }
                 };
+                // `tile_buildable` above already matches `build_road_stop`'s
+                // own accepted tile kinds, so this cannot fail; it remains
+                // the single source of truth for the tile's actual
+                // mutation/encoding.
                 let _ = ctx
                     .world
                     .map
@@ -872,6 +984,23 @@ impl ApiSubsystemDriver {
                     }
                     None => return,
                 };
+
+                // Same cost derivation as `Simulator::process_command_unified`'s
+                // `PurchaseAircraft` arm (Task 7c, Problem 2: this was one of
+                // four commands executing for free through this path): the
+                // aircraft type's own declared `base_cost()`. Affordability
+                // is checked -- and the company charged -- before any of
+                // vehicle/order-list id allocation, gate reservation, or
+                // world mutation.
+                let cost = aircraft_type.base_cost();
+                let company = match ctx.world.companies.get_mut(company_id) {
+                    Some(c) => c,
+                    None => return,
+                };
+                if company.money.0 < cost.0 {
+                    return;
+                }
+                company.money = company.money.sub_checked(cost).unwrap_or(Money(0));
 
                 let max_vid = ctx.world.vehicles.keys().map(|id| id.0).max();
                 let next_vid = match max_vid {
