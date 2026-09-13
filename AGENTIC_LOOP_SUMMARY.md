@@ -6,10 +6,11 @@ Updated 2026-09-13. This file documents the production status of the `openttd-ru
 
 Gates below were re-run on 2026-09-13 at `feat/horizon-3-roads-bridges-aviation`.
 
-- **13 Workspace Crates**:
+- **14 Workspace Crates**:
   - `transport-types`: Fixed-width IDs, arithmetic types, unit primitives, capability tokens, rail/road/bridge-tunnel/aviation vocabularies.
   - `transport-world`: Spatial map storage, entity pools, towns, buildings, industries, stations, trains, road consists, bridges/tunnels, airports.
   - `transport-sim`: Deterministic Capability Microkernel (DCM), 5-phase deterministic tick cycle, ship/rail/road transport slices, A* water and road pathfinding, PBS signaling, AI competitor.
+  - `transport-economy`: Pure, integer, saturating-arithmetic economy rules — distance/transit-decay/penalty-aware delivery revenue, per-mode age-adjusted running costs, depreciation and resale, per-entity infrastructure maintenance, and construction costs.
   - `transport-people`: Tiered population, commute journeys, turnstiles, anti-laundering trip economics.
   - `transport-api`: Wait-free ring buffer pub/sub, total-order command ingress bus.
   - `transport-orm`: WAL crash recovery, non-blocking asynchronous snapshotting, generational save/restore.
@@ -21,7 +22,7 @@ Gates below were re-run on 2026-09-13 at `feat/horizon-3-roads-bridges-aviation`
   - `transport-cli`: Runnable CLI binary with live ANSI viewport, telemetry dashboard, interactive/demo modes.
   - `transport-wasm`: WebAssembly bridge and HTML5 Canvas host.
 
-- **173/173 Passing Tests**: `cargo test --workspace --locked` passes 100% across all crates.
+- **275/275 Passing Tests**: `cargo test --workspace --locked` passes 100% across all crates.
 - **Zero Compiler & Clippy Warnings**: `cargo clippy --workspace --locked --all-targets -- -D warnings` is clean.
 - **Formal Verification in Lean 4**: `lake build` completes in 19 jobs with zero errors — `Transport.lean` plus 16 `Transport.*` proof modules (RoadTopology, BridgeTunnel, Aviation, Render, WorldRender, Atlas, Scenario, Dashboard, Tools, RingBuffer, PeepEconomy, JournalIntegrity, PathfindingBudget, TraceEquivalence, IDValidity, PersonLocation).
 - **Automated CI/CD**: `.github/workflows/rust.yml` enforces `cargo check`, `cargo clippy -D warnings`, `cargo test`, `lake build` and `tools/check_lean_coverage.py` on all pushes and PRs.
@@ -46,6 +47,15 @@ The simulation operates as a deterministic discrete-tick microkernel:
 - Movement, logistics, and passenger commutes execute deterministically across ticks.
 - Commands are ordered, validated with non-mutating dry-run tokens, and journaled to WAL.
 - Presentation clients (`transport-render`, `transport-world-render`, `transport-cli`, `transport-wasm`) consume egress state read-only and emit staged commands via `transport-api`.
+
+### Economy
+
+The simulation has a real economy (Horizon 4, P1), computed by `transport-economy` and charged/paid on the live tick paths in `transport-sim`:
+- **Earns money**: cargo delivered to a station pays distance-and-transit-time-aware revenue (faster and farther pays more, per-cargo penalty factors reduce but never eliminate payment). Selling a vehicle returns a depreciated resale value.
+- **Costs money**: every vehicle charges a per-mode, age-adjusted running cost each economy period; every company-owned station, airport, bridge, tunnel and rail/road tile charges periodic infrastructure maintenance regardless of use; `BuildRail`, `BuildRoad`, `BuildStation`, `BuildBridge`, `BuildTunnel`, `BuildAirport` and `PurchaseVehicle` all charge real construction/purchase costs (bridges, tunnels and airports used to build for free).
+- All of it is now surfaced through `transport-dashboard`'s `CompanyLedger`: `transport-cli`'s `GameApp::step_tick` records real running cost, infrastructure maintenance and delivery revenue into the ledger every tick (recomputed from the same shared pure helpers the simulator itself charges from, so the ledger cannot drift from what was actually charged), and the CLI's headless run output prints a per-period `revenue`/`running`/`maintenance`/`construction`/`net` breakdown line alongside the existing ASCII financial table.
+- Construction costs are not yet wired into that same live ledger recording (see `memory/tasks/h4_01_revenue_costs.md` for why: `transport-cli` has no live command-execution channel today), though the `StationConstruction` ledger category exists and works wherever a caller does record it.
+- The payment rule (`transport_economy::delivery_revenue`) is proved in Lean 4 (`lean/src/Transport/Payment.lean`): non-negative, floors at a minimum, monotone in count and distance, antitone in transit time, and pinned to exact hand-computed values at every transit-decay bucket boundary and at the penalty cap.
 
 ## Known Gaps
 

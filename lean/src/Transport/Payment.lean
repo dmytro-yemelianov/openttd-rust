@@ -126,6 +126,83 @@ theorem calibration_example :
     deliveryRevenue 40 60 10 defaultCargo = 468 := by
   decide
 
+/-! ## Cross-check: one exact revenue value per decay bucket, plus a capped
+    penalty
+
+  `calibration_example` above only exercises `transit = 10`, which falls in
+  the "< 50 ticks" bucket with a zero penalty factor -- so on its own it
+  cannot notice a retuning of `TRANSIT_DECAY_TABLE`'s other four bands, or of
+  `MAX_PENALTY_PERCENT`, and still describe a rule the Rust no longer
+  implements. Each theorem below pins one bucket at its exclusive upper
+  boundary (the sharpest point: a threshold shifted by even one tick flips
+  the input into the next bucket and changes the result), holding
+  `count = 40`, `distance = 60` and `defaultCargo` fixed throughout so only
+  the decay term varies between them.
+
+  Shared derivation for every `defaultCargo` case below, following
+  `rawRevenue`'s exact left-to-right order (`resolvedFactor = 150`,
+  `resolvedPercentage = 100`, so the `* percentage / PERCENT_BASE` step is
+  always a no-op):
+    40 * 60                         = 2,400
+    2,400 * 150 (factor)            = 360,000
+    360,000 * 100 (percentage)      = 36,000,000
+    36,000,000 / 100 (PERCENT_BASE) = 360,000
+    360,000 * decay                 = (varies by bucket)
+    .../ 1000 (PERMILLE_BASE)       = (varies)
+    .../ 1000 (REVENUE_SCALE_DIVISOR) = the pinned result
+-/
+
+/-- Bucket "< 50 ticks" (decay 1300), pinned at its boundary `transit = 49`
+    rather than `calibration_example`'s `transit = 10` -- both must agree
+    (the whole bucket carries the same decay), and the boundary point is the
+    one a shifted threshold would actually disturb.
+    360,000 * 1300 / 1000 / 1000 = 468,000,000 / 1000 / 1000 = 468. -/
+theorem decay_bucket_under_50_ticks_pins_exact_revenue :
+    deliveryRevenue 40 60 49 defaultCargo = 468 := by
+  decide
+
+/-- Bucket "< 150 ticks" (decay 1100), pinned at its boundary `transit = 149`.
+    360,000 * 1100 / 1000 / 1000 = 396,000,000 / 1000 / 1000 = 396. -/
+theorem decay_bucket_under_150_ticks_pins_exact_revenue :
+    deliveryRevenue 40 60 149 defaultCargo = 396 := by
+  decide
+
+/-- Bucket "< 300 ticks" (decay 900), pinned at its boundary `transit = 299`.
+    360,000 * 900 / 1000 / 1000 = 324,000,000 / 1000 / 1000 = 324. -/
+theorem decay_bucket_under_300_ticks_pins_exact_revenue :
+    deliveryRevenue 40 60 299 defaultCargo = 324 := by
+  decide
+
+/-- Bucket "< 600 ticks" (decay 600), pinned at its boundary `transit = 599`.
+    360,000 * 600 / 1000 / 1000 = 216,000,000 / 1000 / 1000 = 216. -/
+theorem decay_bucket_under_600_ticks_pins_exact_revenue :
+    deliveryRevenue 40 60 599 defaultCargo = 216 := by
+  decide
+
+/-- The final "else" bucket (decay 300), pinned at `transit = 600` -- the
+    first tick the "< 600" arm no longer covers, so this is the sharpest
+    boundary point for the last table entry.
+    360,000 * 300 / 1000 / 1000 = 108,000,000 / 1000 / 1000 = 108. -/
+theorem decay_bucket_600_or_more_ticks_pins_exact_revenue :
+    deliveryRevenue 40 60 600 defaultCargo = 108 := by
+  decide
+
+/-- A cargo whose `penaltyFactor` (99) exceeds `MAX_PENALTY_PERCENT` (50), so
+    `resolvedPenalty` clamps it to exactly 50 -- the cap itself, not merely
+    "some nonzero penalty". Retuning `MAX_PENALTY_PERCENT` changes this
+    result, which is the point: `calibration_example`'s `penaltyFactor = 0`
+    can never notice such a retune. -/
+def penalizedCargo : CargoPaymentParams := ⟨150, 100, 99⟩
+
+/-- Same `count`/`distance`/`transit = 49` (the "< 50 ticks" bucket, decay
+    1300) as `decay_bucket_under_50_ticks_pins_exact_revenue`, but with
+    `penalizedCargo`'s penalty clamped to 50 instead of 0:
+      effectiveDecay = 1300 * (100 - 50) / 100 = 1300 * 50 / 100 = 650
+      360,000 * 650 / 1000 / 1000 = 234,000,000 / 1000 / 1000 = 234. -/
+theorem penalty_capped_at_max_pins_exact_revenue :
+    deliveryRevenue 40 60 49 penalizedCargo = 234 := by
+  decide
+
 /-! ## Obligation 1: zero count pays nothing -/
 
 /-- Delivering nothing earns nothing, for every distance, transit time and

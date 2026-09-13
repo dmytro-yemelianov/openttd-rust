@@ -201,4 +201,33 @@ fn main() {
     // Default: run ticks and render final frame
     app.run_ticks(ticks);
     println!("{}", app.render_screen());
+
+    // Task 9: per-period financial breakdown -- revenue, running costs,
+    // maintenance, construction and net -- one line per accounting period,
+    // built directly from `FinancialPeriod`'s own fields and its existing
+    // `net_profit` sign convention (the same `+`/(nothing) idiom
+    // `render_financial_table` already uses, so this does not introduce a
+    // second style). Falls back to the in-progress current month when no
+    // month has rolled yet, exactly like `render_financial_table` does.
+    let monthly = app.ledger.monthly_history.to_vec();
+    let periods: Vec<_> = if monthly.is_empty() {
+        vec![app.ledger.current_month_acc]
+    } else {
+        monthly
+    };
+    let signed_cost = |v: i64| if v == 0 { "0".to_string() } else { format!("-{v}") };
+    for (i, period) in periods.iter().enumerate() {
+        let net = period.net_profit();
+        let net_sign = if net >= 0 { "+" } else { "" };
+        println!(
+            "period {}  revenue {}  running {}  maintenance {}  construction {}  net {}{}",
+            i + 1,
+            period.total_revenue(),
+            signed_cost(period.cost_running),
+            signed_cost(period.cost_maintenance),
+            signed_cost(period.cost_construction),
+            net_sign,
+            net
+        );
+    }
 }

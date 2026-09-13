@@ -978,6 +978,19 @@ impl GameApp {
             &mut self.world,
             World::new(transport_world::map::MapSize::new(1, 1)),
         ));
+
+        // Task 9: snapshot the company's balance before the tick. Cargo
+        // delivery revenue is credited straight to `company.money` inside
+        // `Simulator::tick()`'s automatic cargo-transfer step with no
+        // separate reporting channel (no event, no return value -- see the
+        // Task 9 report), so it has to be recovered by subtraction below.
+        let balance_before = sim
+            .world
+            .companies
+            .get(&self.company_id)
+            .map(|c| c.money)
+            .unwrap_or(transport_types::Money::ZERO);
+
         sim.tick();
         self.world = sim.world;
 
@@ -986,12 +999,64 @@ impl GameApp {
         // Advance ledger tick
         self.ledger.tick_advance(next_tick);
 
-        // Periodically earn modest operating revenue or vehicle operating cost
+        // Task 9: recompute the exact running-cost and infrastructure-
+        // maintenance charges `Simulator::tick()` just applied, using the
+        // same shared pure helpers it calls internally
+        // (`transport_sim::running_costs`), and record them into the ledger
+        // under their real categories. Both helpers return an empty `Vec`
+        // outside a `TICKS_PER_PERIOD` boundary, so this is a no-op on most
+        // ticks; on a boundary tick it recomputes -- not guesses -- the
+        // identical total already subtracted from `company.money`, since it
+        // is the very same function called against the very same (post-
+        // tick) world state.
+        let running_cost_total: i64 =
+            transport_sim::running_costs::periodic_running_costs(&self.world, self.world.tick)
+                .into_iter()
+                .filter(|(company_id, _)| *company_id == self.company_id)
+                .fold(0i64, |acc, (_, amount)| acc.saturating_add(amount.0));
+        if running_cost_total != 0 {
+            self.ledger
+                .record_transaction(FinancialCategory::VehicleRunning, running_cost_total);
+        }
+
+        let maintenance_total: i64 = transport_sim::running_costs::periodic_infrastructure_maintenance(
+            &self.world,
+            self.world.tick,
+        )
+        .into_iter()
+        .filter(|(company_id, _)| *company_id == self.company_id)
+        .fold(0i64, |acc, (_, amount)| acc.saturating_add(amount.0));
+        if maintenance_total != 0 {
+            self.ledger.record_transaction(
+                FinancialCategory::InfrastructureMaintenance,
+                maintenance_total,
+            );
+        }
+
+        // Running costs and maintenance (just recorded above) are the only
+        // other automatic movements of `company.money` during a tick besides
+        // cargo delivery revenue, so the residual balance delta -- after
+        // adding back what was just charged -- is exactly this tick's
+        // delivery revenue.
+        let balance_after = self
+            .world
+            .companies
+            .get(&self.company_id)
+            .map(|c| c.money)
+            .unwrap_or(transport_types::Money::ZERO);
+        let revenue = balance_after
+            .0
+            .saturating_sub(balance_before.0)
+            .saturating_add(running_cost_total)
+            .saturating_add(maintenance_total);
+        if revenue > 0 {
+            self.ledger
+                .record_transaction(FinancialCategory::CargoFreight, revenue);
+        }
+
+        // Scenario objective tracking (unrelated to the ledger): advance the
+        // cargo-delivered objective on the same cadence this used before.
         if next_tick % 30 == 0 && !self.world.vehicles.is_empty() {
-            self.ledger
-                .record_transaction(FinancialCategory::CargoFreight, 250);
-            self.ledger
-                .record_transaction(FinancialCategory::VehicleRunning, 50);
             self.scenario.record_cargo_delivered(transport_types::CargoType(1), 5);
         }
 

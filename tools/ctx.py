@@ -114,10 +114,17 @@ def resolve_task_file(task_arg, state):
         if tf.stem.lower() == arg_lower:
             return tf
 
+    # A purely numeric arg (e.g. "01", "02") means "phase number prefix", not
+    # "substring anywhere in the stem" -- otherwise a card like
+    # "h4_01_revenue_costs" (whose stem merely *contains* "01" mid-name)
+    # would spuriously match a query for phase "01", alongside the actual
+    # "01_commands" prefix match. Free-text args (e.g. "commands") keep the
+    # broader substring match.
     matches = [
         tf
         for tf in task_files
-        if arg_lower in tf.stem.lower() or tf.stem.lower().startswith(arg_lower.zfill(2))
+        if (not arg_lower.isdigit() and arg_lower in tf.stem.lower())
+        or tf.stem.lower().startswith(arg_lower.zfill(2))
     ]
     if len(matches) == 1:
         return matches[0]

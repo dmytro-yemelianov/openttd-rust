@@ -4,10 +4,10 @@
   "active_task": null,
   "updated_at": "2026-09-13",
   "baseline": {
-    "crates_count": 13,
+    "crates_count": 14,
     "cargo_check": "clean (0 errors, 0 warnings)",
     "cargo_clippy": "clean (--workspace --locked --all-targets -- -D warnings)",
-    "cargo_test": "173 passed, 0 failures, 100% pass rate",
+    "cargo_test": "275 passed, 0 failures, 100% pass rate",
     "cargo_fmt": "dirty (pre-existing, not enforced by CI)",
     "lean_lake_build": "clean (19 jobs, Transport + 16 Transport.* modules; verified by tools/check_lean_coverage.py)",
     "graph_indexed": true,
@@ -370,6 +370,21 @@
         "lean",
         "tools",
         "ci"
+      ]
+    },
+    "task_h4_01_revenue_costs": {
+      "name": "Real delivery revenue, running costs, depreciation, infrastructure maintenance and construction costs, surfaced through the telemetry ledger (Horizon 4, P1)",
+      "card": "memory/tasks/h4_01_revenue_costs.md",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h3_lean_coverage"
+      ],
+      "target_crates": [
+        "transport-economy",
+        "transport-sim",
+        "transport-world",
+        "transport-api"
       ]
     }
   },
