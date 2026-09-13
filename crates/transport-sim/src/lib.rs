@@ -10,6 +10,7 @@ pub mod drivers;
 pub mod kernel;
 pub mod oracle;
 pub mod revenue;
+pub mod running_costs;
 pub mod solvers;
 
 pub use cargo::*;
@@ -17,6 +18,7 @@ pub use drivers::*;
 pub use kernel::*;
 pub use oracle::*;
 pub use revenue::{cargo_delivery_revenue, manhattan_distance};
+pub use running_costs::periodic_running_costs;
 pub use solvers::*;
 
 use serde::{Deserialize, Serialize};
@@ -876,45 +878,17 @@ impl Simulator {
 
     /// Periodic running costs for every vehicle in the world.
     ///
-    /// Mirrors `EconomyDriver::execute_phase` (`drivers/economy.rs`), the
-    /// other live tick path (run through `Microkernel`, used by
-    /// transport-api, transport-orm and the AI driver): both call
-    /// `transport_economy::costs::running_cost` with the same inputs, so an
-    /// identical fleet is charged an identical amount regardless of which
-    /// path ticks it. Iterates vehicles sorted by ID -- never `HashMap`
-    /// order -- so the charge order is deterministic.
+    /// Delegates to the shared [`running_costs::periodic_running_costs`],
+    /// the single source of truth also used by `EconomyDriver::execute_phase`
+    /// (`drivers/economy.rs`, the other live tick path, run through
+    /// `Microkernel`): both call it with the *advanced* tick counter, so an
+    /// identical fleet is charged an identical TOTAL regardless of which
+    /// path ticks it, not merely the same amount per individual charge.
     fn charge_running_costs(&mut self) {
-        if self.world.tick.0 == 0 {
-            return;
-        }
-
-        let mut vehicle_ids: Vec<VehicleID> = self.world.vehicles.keys().copied().collect();
-        vehicle_ids.sort_by_key(|v| v.0);
-
-        for vehicle_id in vehicle_ids {
-            let Some(vehicle) = self.world.vehicles.get(&vehicle_id) else {
-                continue;
-            };
-            let company_id = vehicle.company_id;
-            let engine_running_cost = self
-                .world
-                .engines
-                .get(&vehicle.engine_id)
-                .map(|e| e.running_cost)
-                .unwrap_or(Money::ZERO);
-            let age_periods = self
-                .world
-                .tick
-                .0
-                .saturating_sub(vehicle.built_at.0)
-                / transport_economy::tuning::TICKS_PER_PERIOD;
-
-            let amount =
-                transport_economy::costs::running_cost(vehicle.kind, engine_running_cost, age_periods);
-            if amount > Money::ZERO {
-                if let Some(company) = self.world.companies.get_mut(&company_id) {
-                    company.money = company.money.saturating_sub(amount);
-                }
+        for (company_id, amount) in running_costs::periodic_running_costs(&self.world, self.world.tick)
+        {
+            if let Some(company) = self.world.companies.get_mut(&company_id) {
+                company.money = company.money.saturating_sub(amount);
             }
         }
     }

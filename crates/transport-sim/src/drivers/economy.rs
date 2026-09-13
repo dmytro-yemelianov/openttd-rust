@@ -2,9 +2,9 @@ use crate::kernel::context::KernelContext;
 use crate::kernel::driver::{DriverError, SubsystemDriver};
 use crate::kernel::intent::KernelIntent;
 use crate::kernel::phase::Phase;
-use transport_economy::costs::running_cost;
-use transport_economy::tuning;
-use transport_types::{CapabilityToken, Money, ServiceId, ServicePriority, VehicleID};
+use crate::running_costs::periodic_running_costs;
+use transport_types::unit::Ticks;
+use transport_types::{CapabilityToken, ServiceId, ServicePriority};
 
 /// Subsystem driver responsible for company finances, running costs, and maintenance.
 pub struct EconomyDriver;
@@ -35,38 +35,23 @@ impl SubsystemDriver for EconomyDriver {
             return Ok(());
         }
 
-        if ctx.tick.0 == 0 || ctx.tick.0 % tuning::TICKS_PER_PERIOD != 0 {
-            return Ok(());
-        }
-
-        // Sorted by vehicle ID: never let HashMap order drive outcomes.
-        let mut vehicle_ids: Vec<VehicleID> = ctx.world.vehicles.keys().copied().collect();
-        vehicle_ids.sort_by_key(|v| v.0);
-
-        for vehicle_id in vehicle_ids {
-            let Some(vehicle) = ctx.world.vehicles.get(&vehicle_id) else {
-                continue;
-            };
-            let company_id = vehicle.company_id;
-            let engine_running_cost = ctx
-                .world
-                .engines
-                .get(&vehicle.engine_id)
-                .map(|e| e.running_cost)
-                .unwrap_or(Money::ZERO);
-            let age_periods = ctx
-                .tick
-                .0
-                .saturating_sub(vehicle.built_at.0)
-                / tuning::TICKS_PER_PERIOD;
-
-            let amount = running_cost(vehicle.kind, engine_running_cost, age_periods);
-            if amount > Money::ZERO {
-                ctx.stage_intent(
-                    CapabilityToken::Company(company_id),
-                    KernelIntent::DeductCost { company_id, amount },
-                );
-            }
+        // `Microkernel::tick()` dispatches `Phase::Drivers` (where this runs)
+        // with the tick value from *before* its own end-of-cycle
+        // `advance_tick()`; `ctx.tick.0 + 1` is therefore the value
+        // `World::tick` will hold immediately after this cycle, i.e. the same
+        // "advanced tick" convention `Simulator::tick()` naturally uses.
+        // Controller ruling (Task 4 fix round 1): `Simulator::tick()`'s
+        // schedule is canonical -- the CLI and wasm hosts run it, and it's
+        // the schedule a player observes -- so this driver converts to match
+        // it, via the same shared `periodic_running_costs` both live tick
+        // paths call, rather than computing its own (previously divergent)
+        // schedule.
+        let advanced_tick = Ticks(ctx.tick.0.saturating_add(1));
+        for (company_id, amount) in periodic_running_costs(ctx.world, advanced_tick) {
+            ctx.stage_intent(
+                CapabilityToken::Company(company_id),
+                KernelIntent::DeductCost { company_id, amount },
+            );
         }
 
         Ok(())
