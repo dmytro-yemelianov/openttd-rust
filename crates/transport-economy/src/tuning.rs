@@ -91,3 +91,41 @@ pub const DEPRECIATION_FLOOR_PERMILLE: i64 = 200;
 /// Share of depreciated value recovered when selling, in permille. The gap is
 /// the dealer's cut, and it is what makes churning a fleet expensive.
 pub const RESALE_PERMILLE: i64 = 800;
+
+/// Maintenance charged per period, per unit of infrastructure a company owns
+/// (stations, airports, bridges, tunnels, and rail/road tiles), regardless of
+/// whether any vehicle ever visits them.
+///
+/// Retuned down from the initially-suggested 20/120/15/25 for
+/// station/airport/bridge/tunnel (rail/road tile costs kept as suggested --
+/// 2 and 1 -- since they were already small enough not to swamp a route by
+/// themselves): a controller review measured
+/// `a_served_supply_chain_earns_its_operator_money`
+/// (`crates/transport-sim/tests/test_delivery_revenue.rs`) -- two
+/// company-owned stations, one ship, a single 200-unit delivery over 16
+/// tiles, ticked for 20 economy periods -- clearing only `Money(484)` net of
+/// running costs under the existing calibration. At the suggested
+/// `MAINTENANCE_PER_STATION = 20`, two stations over 20 periods alone would
+/// cost `2 * 20 * 20 = Money(800)`, more than triple that surplus, bankrupting
+/// a perfectly healthy route. Likewise
+/// `test_passenger_bus_service_between_towns`
+/// (`crates/transport-sim/tests/test_road_vehicles.rs`) -- 2 road stops + 5
+/// road tiles, ticked across exactly one period boundary -- clears only
+/// `Money(38)` net; at the suggested station cost, `2 * 20 = Money(40)` from
+/// stations alone (before even counting the road tiles) would already erase
+/// it.
+///
+/// These values are the suggested station/airport/bridge/tunnel figures
+/// divided by 4 (rounded to the nearest whole unit), which preserves their
+/// relative order (airport costliest, then tunnel, then station, then
+/// bridge, then track) while leaving both routes above comfortably
+/// profitable: two stations now cost `2 * 5 * 20 = Money(200)` over the same
+/// 20 periods (leaving `Money(284)` of the `Money(484)` surplus), and the bus
+/// stop pair plus five road tiles cost `2 * 5 + 5 * 1 = Money(15)` against the
+/// `Money(38)` margin (leaving `Money(23)`).
+pub const MAINTENANCE_PER_RAIL_TILE: i64 = 2;
+pub const MAINTENANCE_PER_ROAD_TILE: i64 = 1;
+pub const MAINTENANCE_PER_STATION: i64 = 5;
+pub const MAINTENANCE_PER_AIRPORT: i64 = 30;
+pub const MAINTENANCE_PER_BRIDGE: i64 = 4;
+pub const MAINTENANCE_PER_TUNNEL: i64 = 6;

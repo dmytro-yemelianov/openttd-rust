@@ -2,7 +2,7 @@ use crate::kernel::context::KernelContext;
 use crate::kernel::driver::{DriverError, SubsystemDriver};
 use crate::kernel::intent::KernelIntent;
 use crate::kernel::phase::Phase;
-use crate::running_costs::periodic_running_costs;
+use crate::running_costs::{periodic_infrastructure_maintenance, periodic_running_costs};
 use transport_types::unit::Ticks;
 use transport_types::{CapabilityToken, ServiceId, ServicePriority};
 
@@ -48,6 +48,17 @@ impl SubsystemDriver for EconomyDriver {
         // schedule.
         let advanced_tick = Ticks(ctx.tick.0.saturating_add(1));
         for (company_id, amount) in periodic_running_costs(ctx.world, advanced_tick) {
+            ctx.stage_intent(
+                CapabilityToken::Company(company_id),
+                KernelIntent::DeductCost { company_id, amount },
+            );
+        }
+
+        // Task 6: infrastructure maintenance, via the same shared
+        // `periodic_infrastructure_maintenance` helper both live tick paths
+        // call (mirrors the running-cost call immediately above), on the
+        // same "advanced tick" convention.
+        for (company_id, amount) in periodic_infrastructure_maintenance(ctx.world, advanced_tick) {
             ctx.stage_intent(
                 CapabilityToken::Company(company_id),
                 KernelIntent::DeductCost { company_id, amount },

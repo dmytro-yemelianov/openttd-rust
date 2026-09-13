@@ -906,6 +906,7 @@ impl Simulator {
         // rather than on some other arbitrary phase of the tick.
         if self.world.tick.0 % TICKS_PER_MONTH == 0 {
             self.charge_running_costs();
+            self.charge_infrastructure_maintenance();
             self.process_monthly_industry_cycle();
         }
     }
@@ -920,6 +921,25 @@ impl Simulator {
     /// path ticks it, not merely the same amount per individual charge.
     fn charge_running_costs(&mut self) {
         for (company_id, amount) in running_costs::periodic_running_costs(&self.world, self.world.tick)
+        {
+            if let Some(company) = self.world.companies.get_mut(&company_id) {
+                company.money = company.money.saturating_sub(amount);
+            }
+        }
+    }
+
+    /// Periodic infrastructure maintenance for every company in the world.
+    ///
+    /// Task 6: delegates to the shared
+    /// [`running_costs::periodic_infrastructure_maintenance`], the single
+    /// source of truth also used by `EconomyDriver::execute_phase`
+    /// (`drivers/economy.rs`, the other live tick path, run through
+    /// `Microkernel`) -- the same shared-helper discipline
+    /// `charge_running_costs` above uses, so a company is billed an
+    /// identical TOTAL for what it owns regardless of which path ticks it.
+    fn charge_infrastructure_maintenance(&mut self) {
+        for (company_id, amount) in
+            running_costs::periodic_infrastructure_maintenance(&self.world, self.world.tick)
         {
             if let Some(company) = self.world.companies.get_mut(&company_id) {
                 company.money = company.money.saturating_sub(amount);

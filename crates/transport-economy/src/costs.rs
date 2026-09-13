@@ -64,6 +64,29 @@ pub fn resale_value(purchase_price: Money, age_periods: u32) -> Money {
     )
 }
 
+/// How much infrastructure one company owns, for maintenance purposes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InfrastructureCounts {
+    pub rail_tiles: u32,
+    pub road_tiles: u32,
+    pub stations: u32,
+    pub airports: u32,
+    pub bridges: u32,
+    pub tunnels: u32,
+}
+
+/// Maintenance owed for one period. Non-decreasing in every count; never
+/// negative.
+pub fn infrastructure_maintenance(counts: InfrastructureCounts) -> Money {
+    let total = (counts.rail_tiles as i64).saturating_mul(tuning::MAINTENANCE_PER_RAIL_TILE)
+        + (counts.road_tiles as i64).saturating_mul(tuning::MAINTENANCE_PER_ROAD_TILE)
+        + (counts.stations as i64).saturating_mul(tuning::MAINTENANCE_PER_STATION)
+        + (counts.airports as i64).saturating_mul(tuning::MAINTENANCE_PER_AIRPORT)
+        + (counts.bridges as i64).saturating_mul(tuning::MAINTENANCE_PER_BRIDGE)
+        + (counts.tunnels as i64).saturating_mul(tuning::MAINTENANCE_PER_TUNNEL);
+    Money(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +150,39 @@ mod tests {
         let resale = resale_value(Money(10_000), 20);
         assert!(resale < book);
         assert!(resale > Money::ZERO);
+    }
+
+    #[test]
+    fn an_empty_network_costs_nothing_to_maintain() {
+        assert_eq!(
+            infrastructure_maintenance(InfrastructureCounts::default()),
+            Money::ZERO
+        );
+    }
+
+    #[test]
+    fn maintenance_grows_with_the_network() {
+        let small = InfrastructureCounts {
+            rail_tiles: 10,
+            ..InfrastructureCounts::default()
+        };
+        let large = InfrastructureCounts {
+            rail_tiles: 100,
+            ..InfrastructureCounts::default()
+        };
+        assert!(infrastructure_maintenance(large) > infrastructure_maintenance(small));
+    }
+
+    #[test]
+    fn an_airport_costs_more_than_a_station() {
+        let airport = InfrastructureCounts {
+            airports: 1,
+            ..InfrastructureCounts::default()
+        };
+        let station = InfrastructureCounts {
+            stations: 1,
+            ..InfrastructureCounts::default()
+        };
+        assert!(infrastructure_maintenance(airport) > infrastructure_maintenance(station));
     }
 }

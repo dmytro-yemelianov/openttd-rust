@@ -1,17 +1,23 @@
-//! Shared periodic running-cost calculation.
+//! Shared periodic running-cost and infrastructure-maintenance calculation.
 //!
-//! Two live engines charge vehicles a periodic running cost: `EconomyDriver`
-//! (run through `Microkernel`, used by transport-api, transport-orm and the
-//! AI driver) and `Simulator::tick()` (used by transport-cli, transport-wasm
-//! and most transport-sim tests). Both call [`periodic_running_costs`] so an
-//! identical fleet is charged an identical TOTAL over an identical number of
-//! ticks -- not merely the same amount on each individual charge, which is
-//! not enough if the two paths charge on different schedules (Task 4 fix
-//! round 1: they used to).
+//! Two live engines charge vehicles a periodic running cost and companies a
+//! periodic infrastructure maintenance bill: `EconomyDriver` (run through
+//! `Microkernel`, used by transport-api, transport-orm and the AI driver) and
+//! `Simulator::tick()` (used by transport-cli, transport-wasm and most
+//! transport-sim tests). Both call [`periodic_running_costs`] and (Task 6)
+//! [`periodic_infrastructure_maintenance`] so an identical fleet-and-network
+//! is charged an identical TOTAL over an identical number of ticks -- not
+//! merely the same amount on each individual charge, which is not enough if
+//! the two paths charge on different schedules (Task 4 fix round 1: they
+//! used to). Task 6 controller ruling: maintenance is added HERE, alongside
+//! running costs in this one shared module, rather than as a second copy in
+//! each driver -- a prior task failed review for exactly that duplication.
 
 use crate::World;
-use transport_economy::costs::running_cost;
+use std::collections::HashMap;
+use transport_economy::costs::{infrastructure_maintenance, running_cost, InfrastructureCounts};
 use transport_economy::tuning;
+use transport_types::enum_::TileKind;
 use transport_types::unit::{Money, Ticks};
 use transport_types::{CompanyID, VehicleID};
 
@@ -72,6 +78,91 @@ pub fn periodic_running_costs(world: &World, tick: Ticks) -> Vec<(CompanyID, Mon
         let amount = running_cost(vehicle.kind, engine_running_cost, age);
         if amount > Money::ZERO {
             charges.push((vehicle.company_id, amount));
+        }
+    }
+    charges
+}
+
+/// Infrastructure maintenance owed by every company in `world` for the
+/// period ending at `tick`.
+///
+/// Same "advanced tick" convention and period-boundary guard as
+/// [`periodic_running_costs`] above -- see its documentation for why callers
+/// must pass the post-`advance_tick` counter, and why both live tick paths
+/// call this same function rather than each computing their own schedule.
+///
+/// Tallies every station, airport, bridge and tunnel a company owns (via
+/// each entity's own `company_id` -- `None` for stations/airports means
+/// unowned and bills nobody) plus every rail and road tile it owns (via
+/// `Tile.base.owner`, the only place track ownership lives) in ONE pass over
+/// each of `world.stations`, `world.airports`, `world.bridges`,
+/// `world.tunnels` and `world.map` -- not one pass per company. Counting this
+/// way keeps the cost of a period boundary O(network size) rather than
+/// O(network size * company count), which matters once a large map holds
+/// several companies.
+///
+/// Returns one `(company_id, amount)` pair per company that owes a non-zero
+/// maintenance bill this period, in ascending `CompanyID` order (never
+/// `HashMap` order), matching the ordering discipline `periodic_running_costs`
+/// uses for vehicles.
+pub fn periodic_infrastructure_maintenance(world: &World, tick: Ticks) -> Vec<(CompanyID, Money)> {
+    if tick.0 == 0 || tick.0 % tuning::TICKS_PER_PERIOD != 0 {
+        return Vec::new();
+    }
+
+    // One pass per collection, tallying counts per owning company -- never
+    // one pass per company.
+    let mut counts: HashMap<CompanyID, InfrastructureCounts> = HashMap::new();
+
+    for station in world.stations.values() {
+        if let Some(company_id) = station.company_id {
+            let entry = counts.entry(company_id).or_default();
+            entry.stations = entry.stations.saturating_add(1);
+        }
+    }
+    for airport in world.airports.values() {
+        if let Some(company_id) = airport.company_id {
+            let entry = counts.entry(company_id).or_default();
+            entry.airports = entry.airports.saturating_add(1);
+        }
+    }
+    for bridge in world.bridges.values() {
+        let entry = counts.entry(bridge.company_id).or_default();
+        entry.bridges = entry.bridges.saturating_add(1);
+    }
+    for tunnel in world.tunnels.values() {
+        let entry = counts.entry(tunnel.company_id).or_default();
+        entry.tunnels = entry.tunnels.saturating_add(1);
+    }
+    for (_index, tile) in world.map.iter_enumerated() {
+        let Some(company_id) = tile.base.owner else {
+            continue;
+        };
+        match tile.base.kind {
+            TileKind::Rail => {
+                let entry = counts.entry(company_id).or_default();
+                entry.rail_tiles = entry.rail_tiles.saturating_add(1);
+            }
+            TileKind::Road => {
+                let entry = counts.entry(company_id).or_default();
+                entry.road_tiles = entry.road_tiles.saturating_add(1);
+            }
+            _ => {}
+        }
+    }
+
+    // Sorted by company ID: never let HashMap order drive outcomes.
+    let mut company_ids: Vec<CompanyID> = world.companies.keys().copied().collect();
+    company_ids.sort_by_key(|c| c.0);
+
+    let mut charges = Vec::with_capacity(company_ids.len());
+    for company_id in company_ids {
+        let Some(&company_counts) = counts.get(&company_id) else {
+            continue;
+        };
+        let amount = infrastructure_maintenance(company_counts);
+        if amount > Money::ZERO {
+            charges.push((company_id, amount));
         }
     }
     charges
