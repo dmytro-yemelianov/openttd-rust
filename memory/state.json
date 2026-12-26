@@ -403,7 +403,7 @@
     "Rejected API commands are dropped silently: ApiSubsystemDriver has a typed CommandFailure but no event to publish it.",
     "TrainConsist::step_speed keeps whole km/h, so at 0.033 s per tick the gain (under 1 km/h) is truncated to 0 and trains in MovementDriver never accelerate.",
     "The WAL is trimmed only when AsyncPersistenceDriver saves to its default path, back to the snapshot before the last one (the .bak). It grows about 0.5 KB per vehicle per tick in between, so with_journal needs with_snapshot_interval.",
-    "OpenGFX sprites are GPL-2.0 and the code is MIT/Apache, so the browser fetches them from web/assets/sprites instead of embedding them in the wasm binary. web/assets/sprites must equal assets/sprites/curated (tested).",
+    "The browser fetches the OpenGFX sprites from web/assets/sprites instead of embedding them in the wasm binary. web/assets/sprites must equal assets/sprites/curated (tested).",
     "Airports, roads, rail, trains, road vehicles and aircraft have no curated sprites and are drawn procedurally. Camera::screen_to_world ignores elevation, so clicks on high ground select a tile further back."
   ]
 }
