@@ -9,7 +9,7 @@
 //! All four call [`cargo_delivery_revenue`] so an identical delivery always
 //! pays an identical amount -- none has its own copy of the payment rule.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use transport_economy::{delivery_revenue, CargoPaymentParams};
 use transport_types::unit::{CargoAmount, Money, Ticks};
 use transport_types::{CargoType, StationID, TileIndex};
@@ -44,8 +44,8 @@ pub fn cargo_delivery_revenue(
     amount: CargoAmount,
     dest_pos: TileIndex,
     current_tick: Ticks,
-    stations: &HashMap<StationID, Station>,
-    cargo_types: &HashMap<CargoType, Cargo>,
+    stations: &BTreeMap<StationID, Station>,
+    cargo_types: &BTreeMap<CargoType, Cargo>,
 ) -> Money {
     let cargo_params = cargo_types
         .get(&cargo_type)
@@ -96,8 +96,8 @@ mod tests {
     use super::*;
     use transport_types::{CargoPacketID, StationID};
 
-    fn cargo_types_with_default(cargo_type: CargoType) -> HashMap<CargoType, Cargo> {
-        let mut map = HashMap::new();
+    fn cargo_types_with_default(cargo_type: CargoType) -> BTreeMap<CargoType, Cargo> {
+        let mut map = BTreeMap::new();
         map.insert(
             cargo_type,
             Cargo::new(
@@ -111,7 +111,7 @@ mod tests {
 
     #[test]
     fn pays_zero_for_zero_amount() {
-        let stations = HashMap::new();
+        let stations = BTreeMap::new();
         let cargo_types = cargo_types_with_default(CargoType(0));
         let revenue = cargo_delivery_revenue(
             &[],
@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn falls_back_to_zero_distance_and_transit_when_no_packet_matches() {
-        let stations = HashMap::new();
+        let stations = BTreeMap::new();
         let cargo_types = cargo_types_with_default(CargoType(0));
         // No packets at all: every unit is unaccounted-for and falls back.
         let fallback = cargo_delivery_revenue(
@@ -143,7 +143,7 @@ mod tests {
 
         // Same amount, but with a packet naming a real, distant, old load:
         // this must pay more than the fallback did.
-        let mut stations_with_origin = HashMap::new();
+        let mut stations_with_origin = BTreeMap::new();
         stations_with_origin.insert(
             StationID(1),
             Station::new(StationID(1), "Origin".into(), vec![TileIndex::new(0, 0)]),
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn never_pays_for_more_than_the_amount_delivered() {
-        let mut stations = HashMap::new();
+        let mut stations = BTreeMap::new();
         stations.insert(
             StationID(1),
             Station::new(StationID(1), "Origin".into(), vec![TileIndex::new(0, 0)]),

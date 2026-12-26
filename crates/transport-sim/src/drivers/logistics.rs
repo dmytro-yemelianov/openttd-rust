@@ -108,7 +108,7 @@ impl SubsystemDriver for LogisticsDriver {
             }
 
             // 2. Load cargo from station
-            let capacity = 50u32;
+            let capacity = crate::VEHICLE_CARGO_CAPACITY;
             let current_load: u32 = ctx
                 .world
                 .vehicles

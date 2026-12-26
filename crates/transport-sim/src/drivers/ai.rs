@@ -71,7 +71,7 @@ impl SubsystemDriver for AiCompanyDriver {
         }
 
         // 1. Ensure the AI competitor company exists in world
-        if let std::collections::hash_map::Entry::Vacant(e) =
+        if let std::collections::btree_map::Entry::Vacant(e) =
             ctx.world.companies.entry(self.company_id)
         {
             let company = Company::new(

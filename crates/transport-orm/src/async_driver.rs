@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use transport_people::PeopleSimulator;
 use transport_sim::kernel::context::KernelContext;
@@ -33,10 +33,18 @@ pub enum WorkerCommand {
 pub struct AsyncPersistenceWorker;
 
 impl AsyncPersistenceWorker {
-    pub fn spawn(rx: Receiver<WorkerCommand>) -> JoinHandle<()> {
+    /// Failures are written to `last_error`; the worker keeps running.
+    pub fn spawn(
+        rx: Receiver<WorkerCommand>,
+        last_error: Arc<Mutex<Option<String>>>,
+    ) -> JoinHandle<()> {
         thread::Builder::new()
             .name("transport-persistence-worker".into())
             .spawn(move || {
+                let report = |what: &str, error: &dyn std::fmt::Display| {
+                    *last_error.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(format!("{what}: {error}"));
+                };
                 let mut journal_writer: Option<(PathBuf, JournalWriter)> = None;
 
                 while let Ok(cmd) = rx.recv() {
@@ -46,7 +54,9 @@ impl AsyncPersistenceWorker {
                             target_path,
                             in_flight_flag,
                         } => {
-                            let _ = save_snapshot_envelope(&envelope, &target_path);
+                            if let Err(e) = save_snapshot_envelope(&envelope, &target_path) {
+                                report("snapshot not saved", &e);
+                            }
                             in_flight_flag.store(false, Ordering::SeqCst);
                         }
                         WorkerCommand::AppendJournal {
@@ -57,15 +67,18 @@ impl AsyncPersistenceWorker {
                             let writer = match &mut journal_writer {
                                 Some((path, writer)) if *path == journal_path => writer,
                                 _ => {
-                                    if let Ok(w) = JournalWriter::open(&journal_path) {
-                                        journal_writer = Some((journal_path, w));
-                                        &mut journal_writer.as_mut().unwrap().1
-                                    } else {
-                                        continue;
+                                    match JournalWriter::open(&journal_path) {
+                                        Ok(w) => &mut journal_writer.insert((journal_path, w)).1,
+                                        Err(e) => {
+                                            report("journal not opened", &e);
+                                            continue;
+                                        }
                                     }
                                 }
                             };
-                            let _ = writer.append(tick, intents);
+                            if let Err(e) = writer.append(tick, intents) {
+                                report("journal record not written", &e);
+                            }
                         }
                         WorkerCommand::Flush(responder) => {
                             if let Some((_, writer)) = &mut journal_writer {
@@ -95,13 +108,16 @@ pub struct AsyncPersistenceDriver {
     snapshot_interval_ticks: Option<u32>,
     pending_snapshot_request: Option<PathBuf>,
     snapshot_in_flight: Arc<AtomicBool>,
+    people: Option<Arc<Mutex<PeopleSimulator>>>,
+    last_error: Arc<Mutex<Option<String>>>,
 }
 
 impl AsyncPersistenceDriver {
     /// Create a new asynchronous persistence driver with default snapshot path.
     pub fn new(snapshot_path: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel();
-        let handle = AsyncPersistenceWorker::spawn(rx);
+        let last_error = Arc::new(Mutex::new(None));
+        let handle = AsyncPersistenceWorker::spawn(rx, Arc::clone(&last_error));
         Self {
             command_tx: tx,
             worker_handle: Some(handle),
@@ -110,6 +126,8 @@ impl AsyncPersistenceDriver {
             snapshot_interval_ticks: None,
             pending_snapshot_request: None,
             snapshot_in_flight: Arc::new(AtomicBool::new(false)),
+            people: None,
+            last_error,
         }
     }
 
@@ -117,6 +135,21 @@ impl AsyncPersistenceDriver {
     pub fn with_journal(mut self, journal_path: PathBuf) -> Self {
         self.journal_path = Some(journal_path);
         self
+    }
+
+    /// Include `people` in every snapshot. The kernel does not hold them, so
+    /// without this snapshots are saved with nobody in them.
+    pub fn with_people(mut self, people: Arc<Mutex<PeopleSimulator>>) -> Self {
+        self.people = Some(people);
+        self
+    }
+
+    /// The most recent background write failure, if any.
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Set periodic snapshot interval in simulation ticks.
@@ -176,17 +209,26 @@ impl SubsystemDriver for AsyncPersistenceDriver {
         };
 
         if should_snapshot {
-            let target_path = self
-                .pending_snapshot_request
-                .take()
-                .unwrap_or_else(|| self.snapshot_path.clone());
-
-            // Coalesce: only queue if a snapshot is not already being serialized/written
+            // Coalesce: only queue if a snapshot is not already being
+            // serialized/written. An explicit request stays pending until then.
             if !self.snapshot_in_flight.swap(true, Ordering::SeqCst) {
-                let envelope = Box::new(SnapshotEnvelope::from_world_and_people(
-                    ctx.world,
-                    &PeopleSimulator::new(),
-                ));
+                let target_path = self
+                    .pending_snapshot_request
+                    .take()
+                    .unwrap_or_else(|| self.snapshot_path.clone());
+                let mut envelope = Box::new(match &self.people {
+                    Some(people) => SnapshotEnvelope::from_world_and_people(
+                        ctx.world,
+                        &people.lock().unwrap_or_else(PoisonError::into_inner),
+                    ),
+                    None => SnapshotEnvelope::from_world_and_people(
+                        ctx.world,
+                        &PeopleSimulator::new(),
+                    ),
+                });
+                // This tick's work is done but the kernel has not advanced
+                // the counter yet; saved as-is, a restore would run it again.
+                envelope.world.advance_tick();
                 let _ = self.command_tx.send(WorkerCommand::WriteSnapshot {
                     envelope,
                     target_path,
@@ -209,5 +251,31 @@ impl Drop for AsyncPersistenceDriver {
         if let Some(handle) = self.worker_handle.take() {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use transport_sim::kernel::Microkernel;
+    use transport_world::map::MapSize;
+
+    #[test]
+    fn a_requested_snapshot_waits_for_the_one_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wanted.json");
+        let mut driver = AsyncPersistenceDriver::new(dir.path().join("save.json"));
+        let in_flight = Arc::clone(&driver.snapshot_in_flight);
+        in_flight.store(true, Ordering::SeqCst);
+        driver.request_snapshot(path.clone());
+
+        let mut kernel = Microkernel::new(MapSize::new(4, 4));
+        kernel.register_driver(driver);
+        kernel.tick().unwrap();
+        in_flight.store(false, Ordering::SeqCst);
+        kernel.tick().unwrap();
+        drop(kernel); // joins the worker
+
+        assert!(path.exists());
     }
 }

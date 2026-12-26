@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use transport_types::enum_::TileKind;
 use transport_types::{BuildingID, TileIndex, TownID};
 
@@ -125,7 +125,7 @@ impl Town {
         &mut self,
         map: &mut Map,
         next_building_id: BuildingID,
-        existing_buildings: &HashMap<BuildingID, Building>,
+        existing_buildings: &BTreeMap<BuildingID, Building>,
     ) -> Option<Building> {
         let ratio = self.fulfillment_ratio();
 
@@ -193,7 +193,7 @@ impl Town {
     fn find_expansion_tile(
         &self,
         map: &Map,
-        existing_buildings: &HashMap<BuildingID, Building>,
+        existing_buildings: &BTreeMap<BuildingID, Building>,
     ) -> Option<TileIndex> {
         let occupied_tiles: std::collections::HashSet<TileIndex> =
             existing_buildings.values().map(|b| b.tile).collect();

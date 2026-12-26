@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use super::event::KernelEvent;
+use crate::Command;
 use transport_types::{CargoAmount, CargoType, CompanyID, Money, StationID, TileIndex, VehicleID};
 
 /// Transactional intent submitted by a driver to be validated and committed during Phase::Commit.
@@ -30,4 +31,7 @@ pub enum KernelIntent {
     },
     /// Emit an event on the egress event bus
     EmitEvent(KernelEvent),
+    /// A client command that already succeeded during `Phase::Ingress`, staged
+    /// so the journal records it. Committing it does nothing; replay runs it.
+    CommandApplied(Box<Command>),
 }

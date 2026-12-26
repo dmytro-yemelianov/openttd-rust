@@ -93,6 +93,13 @@ impl TrainWagonDef {
             cost: Money(1500),
         }
     }
+
+    /// The wagon model sold under `wagon_id`, if there is one.
+    pub fn from_catalogue(wagon_id: u32) -> Option<Self> {
+        [Self::passenger_coach(), Self::coal_hopper()]
+            .into_iter()
+            .find(|def| def.wagon_id == wagon_id)
+    }
 }
 
 /// An active wagon coupled into a train consist.

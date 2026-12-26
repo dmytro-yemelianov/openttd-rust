@@ -11,3 +11,7 @@ transport-world = { path = "../transport-world" }
 transport-sim = { path = "../transport-sim" }
 transport-people = { path = "../transport-people" }
 thiserror = "1.0"
+
+[dev-dependencies]
+transport-api = { path = "../transport-api" }
+tempfile = "3.0"
