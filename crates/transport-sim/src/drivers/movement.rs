@@ -192,7 +192,9 @@ impl SubsystemDriver for MovementDriver {
 
         for i in 0..ctx.vehicle_order_buffer.len() {
             let vehicle_id = ctx.vehicle_order_buffer[i];
+            let before = ctx.world.vehicle_progress(vehicle_id);
             Self::advance_vehicle(vehicle_id, ctx);
+            ctx.journal_progress(vehicle_id, before);
         }
 
         Ok(())

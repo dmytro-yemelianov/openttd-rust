@@ -1,12 +1,13 @@
-use super::{KernelEvent, KernelIntent};
+use super::{CargoService, KernelEvent, KernelIntent, TrainProgress, VehicleProgress};
 use crate::World;
+use transport_types::{StationID, VehicleID};
 
 impl World {
     /// Apply one authorized intent, returning the event it produced.
     ///
     /// Live commits and journal replay both go through here, so a replayed
-    /// intent has exactly the effect it had live. `CommandApplied` does
-    /// nothing: its command already ran during `Phase::Ingress`.
+    /// intent has exactly the effect it had live. Intents that are
+    /// `is_already_applied` do nothing here.
     pub fn apply_intent(&mut self, intent: &KernelIntent) -> Option<KernelEvent> {
         match intent {
             KernelIntent::CreditRevenue { company_id, amount } => {
@@ -172,8 +173,78 @@ impl World {
                 }
             }
             KernelIntent::EmitEvent(event) => return Some(event.clone()),
-            KernelIntent::CommandApplied(_) => {}
+            KernelIntent::CommandApplied(_)
+            | KernelIntent::VehicleProgressed(_)
+            | KernelIntent::CargoServiced(_) => {}
         }
         None
+    }
+
+    /// The order progress of a vehicle as it stands now.
+    pub fn vehicle_progress(&self, vehicle_id: VehicleID) -> Option<VehicleProgress> {
+        let vehicle = self.vehicles.get(&vehicle_id)?;
+        Some(VehicleProgress {
+            vehicle_id,
+            position: vehicle.position,
+            current_order: vehicle.current_order,
+            state: vehicle.state,
+            next_waypoint: vehicle.next_waypoint,
+            train: self
+                .train_consists
+                .get(&vehicle_id)
+                .map(|consist| TrainProgress {
+                    speed_kmh: consist.speed_kmh,
+                    wagons: consist.wagons.iter().map(|w| (w.position, w.track)).collect(),
+                }),
+        })
+    }
+
+    /// Write journaled order progress back (replay only).
+    pub fn restore_vehicle_progress(&mut self, progress: &VehicleProgress) {
+        if let Some(vehicle) = self.vehicles.get_mut(&progress.vehicle_id) {
+            vehicle.position = progress.position;
+            vehicle.current_order = progress.current_order;
+            vehicle.state = progress.state;
+            vehicle.next_waypoint = progress.next_waypoint;
+        }
+        if let (Some(consist), Some(train)) = (
+            self.train_consists.get_mut(&progress.vehicle_id),
+            &progress.train,
+        ) {
+            consist.speed_kmh = train.speed_kmh;
+            for (wagon, (position, track)) in consist.wagons.iter_mut().zip(&train.wagons) {
+                wagon.position = *position;
+                wagon.track = *track;
+            }
+        }
+    }
+
+    /// What a vehicle and a station hold now.
+    pub fn cargo_service(
+        &self,
+        vehicle_id: VehicleID,
+        station_id: StationID,
+    ) -> Option<CargoService> {
+        let vehicle = self.vehicles.get(&vehicle_id)?;
+        Some(CargoService {
+            vehicle_id,
+            station_id,
+            cargo: vehicle.cargo.clone(),
+            packets: vehicle.packets.clone(),
+            goods: self.stations.get(&station_id)?.goods.clone(),
+            next_cargo_packet_id: self.next_cargo_packet_id,
+        })
+    }
+
+    /// Write journaled holdings back (replay only).
+    pub fn restore_cargo_service(&mut self, service: &CargoService) {
+        if let Some(vehicle) = self.vehicles.get_mut(&service.vehicle_id) {
+            vehicle.cargo = service.cargo.clone();
+            vehicle.packets = service.packets.clone();
+        }
+        if let Some(station) = self.stations.get_mut(&service.station_id) {
+            station.goods = service.goods.clone();
+        }
+        self.next_cargo_packet_id = service.next_cargo_packet_id;
     }
 }

@@ -318,6 +318,101 @@ impl WaterPathSolver {
     }
 }
 
+impl WaterPathSolver {
+    /// Choose the next waypoint of one vehicle.
+    fn plan_vehicle(&mut self, vehicle_id: VehicleID, ctx: &mut KernelContext) {
+        let (vehicle_pos, orders_id, current_order_opt, is_traveling) = {
+            let v = match ctx.world.vehicles.get(&vehicle_id) {
+                Some(v) => v,
+                None => return,
+            };
+            (
+                v.position,
+                v.orders,
+                v.current_order,
+                v.state != VehicleState::Loading,
+            )
+        };
+
+        if !is_traveling {
+            self.cached_routes.remove(&vehicle_id);
+            if let Some(v) = ctx.world.vehicles.get_mut(&vehicle_id) {
+                v.next_waypoint = None;
+            }
+            return;
+        }
+
+        let orders = match ctx.world.order_lists.get(&orders_id) {
+            Some(list) if !list.is_empty() => list,
+            _ => return,
+        };
+        let orders_len = orders.len();
+
+        let current_idx = current_order_opt
+            .map(|idx| idx.0 as usize)
+            .unwrap_or(0)
+            % orders_len;
+
+        let target_station_id = match orders.get(current_idx) {
+            Some(OrderType::GoToStation { station_id, .. }) => *station_id,
+            _ => {
+                self.cached_routes.remove(&vehicle_id);
+                if let Some(v) = ctx.world.vehicles.get_mut(&vehicle_id) {
+                    v.next_waypoint = None;
+                }
+                return;
+            }
+        };
+
+        let target_tile = match ctx.world.stations.get(&target_station_id) {
+            Some(s) if !s.tiles.is_empty() => s.tiles[0],
+            _ => return,
+        };
+
+        if vehicle_pos == target_tile {
+            self.cached_routes.remove(&vehicle_id);
+            if let Some(v) = ctx.world.vehicles.get_mut(&vehicle_id) {
+                v.next_waypoint = None;
+            }
+            return;
+        }
+
+        // Check if cached route is valid
+        let mut need_new_path = true;
+        if let Some((cached_target, route)) = self.cached_routes.get_mut(&vehicle_id) {
+            if *cached_target == target_tile && !route.is_empty() {
+                // Advance past waypoints already reached
+                while !route.is_empty() && route[0] == vehicle_pos {
+                    route.remove(0);
+                }
+                if let Some(&next) = route.first() {
+                    if is_cardinal_adjacent(vehicle_pos, next) {
+                        if let Some(v) = ctx.world.vehicles.get_mut(&vehicle_id) {
+                            v.next_waypoint = Some(next);
+                        }
+                        need_new_path = false;
+                    }
+                }
+            }
+        }
+
+        if need_new_path {
+            let budget = self.budget_per_vehicle;
+            let search_res = self.find_path(vehicle_pos, target_tile, &ctx.world.map, budget);
+            if let PathResult::Found(path) = search_res {
+                if let Some(&first_step) = path.first() {
+                    if let Some(v) = ctx.world.vehicles.get_mut(&vehicle_id) {
+                        v.next_waypoint = Some(first_step);
+                    }
+                    self.cached_routes.insert(vehicle_id, (target_tile, path));
+                }
+            } else if let Some(v) = ctx.world.vehicles.get_mut(&vehicle_id) {
+                v.next_waypoint = None;
+            }
+        }
+    }
+}
+
 impl Default for WaterPathSolver {
     fn default() -> Self {
         Self::new()
@@ -342,95 +437,9 @@ impl SubsystemDriver for WaterPathSolver {
 
         for i in 0..ctx.vehicle_order_buffer.len() {
             let vehicle_id = ctx.vehicle_order_buffer[i];
-            let (vehicle_pos, orders_id, current_order_opt, is_traveling) = {
-                let v = match ctx.world.vehicles.get(&vehicle_id) {
-                    Some(v) => v,
-                    None => continue,
-                };
-                (
-                    v.position,
-                    v.orders,
-                    v.current_order,
-                    v.state != VehicleState::Loading,
-                )
-            };
-
-            if !is_traveling {
-                self.cached_routes.remove(&vehicle_id);
-                if let Some(v) = ctx.world.vehicles.get_mut(&vehicle_id) {
-                    v.next_waypoint = None;
-                }
-                continue;
-            }
-
-            let orders = match ctx.world.order_lists.get(&orders_id) {
-                Some(list) if !list.is_empty() => list,
-                _ => continue,
-            };
-            let orders_len = orders.len();
-
-            let current_idx = current_order_opt
-                .map(|idx| idx.0 as usize)
-                .unwrap_or(0)
-                % orders_len;
-
-            let target_station_id = match orders.get(current_idx) {
-                Some(OrderType::GoToStation { station_id, .. }) => *station_id,
-                _ => {
-                    self.cached_routes.remove(&vehicle_id);
-                    if let Some(v) = ctx.world.vehicles.get_mut(&vehicle_id) {
-                        v.next_waypoint = None;
-                    }
-                    continue;
-                }
-            };
-
-            let target_tile = match ctx.world.stations.get(&target_station_id) {
-                Some(s) if !s.tiles.is_empty() => s.tiles[0],
-                _ => continue,
-            };
-
-            if vehicle_pos == target_tile {
-                self.cached_routes.remove(&vehicle_id);
-                if let Some(v) = ctx.world.vehicles.get_mut(&vehicle_id) {
-                    v.next_waypoint = None;
-                }
-                continue;
-            }
-
-            // Check if cached route is valid
-            let mut need_new_path = true;
-            if let Some((cached_target, route)) = self.cached_routes.get_mut(&vehicle_id) {
-                if *cached_target == target_tile && !route.is_empty() {
-                    // Advance past waypoints already reached
-                    while !route.is_empty() && route[0] == vehicle_pos {
-                        route.remove(0);
-                    }
-                    if let Some(&next) = route.first() {
-                        if is_cardinal_adjacent(vehicle_pos, next) {
-                            if let Some(v) = ctx.world.vehicles.get_mut(&vehicle_id) {
-                                v.next_waypoint = Some(next);
-                            }
-                            need_new_path = false;
-                        }
-                    }
-                }
-            }
-
-            if need_new_path {
-                let budget = self.budget_per_vehicle;
-                let search_res = self.find_path(vehicle_pos, target_tile, &ctx.world.map, budget);
-                if let PathResult::Found(path) = search_res {
-                    if let Some(&first_step) = path.first() {
-                        if let Some(v) = ctx.world.vehicles.get_mut(&vehicle_id) {
-                            v.next_waypoint = Some(first_step);
-                        }
-                        self.cached_routes.insert(vehicle_id, (target_tile, path));
-                    }
-                } else if let Some(v) = ctx.world.vehicles.get_mut(&vehicle_id) {
-                    v.next_waypoint = None;
-                }
-            }
+            let before = ctx.world.vehicle_progress(vehicle_id);
+            self.plan_vehicle(vehicle_id, ctx);
+            ctx.journal_progress(vehicle_id, before);
         }
 
         Ok(())
