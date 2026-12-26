@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use transport_sim::kernel::intent::KernelIntent;
 use transport_sim::World;
 use transport_types::{CapabilityToken, Ticks};
@@ -80,6 +80,7 @@ impl FrameHeader {
 
 /// Append-only Write-Ahead Log writer with automatic framing and checksumming.
 pub struct JournalWriter {
+    path: PathBuf,
     file: File,
     next_sequence: u64,
 }
@@ -112,6 +113,7 @@ impl JournalWriter {
             file.sync_all()?;
         }
         Ok(Self {
+            path: path.to_path_buf(),
             file,
             next_sequence: records.last().map_or(0, |r| r.sequence_number + 1),
         })
@@ -152,6 +154,54 @@ impl JournalWriter {
         let assigned_seq = self.next_sequence;
         self.next_sequence += 1;
         Ok(assigned_seq)
+    }
+
+    /// Drop records from before `tick`. The rest is written to a new file
+    /// that replaces the journal, so a crash leaves either one complete.
+    pub fn discard_before(&mut self, tick: u32) -> io::Result<()> {
+        let mut tmp_path = self.path.as_os_str().to_owned();
+        tmp_path.push(".tmp");
+        let mut kept = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&tmp_path)?;
+        kept.set_len(0)?; // left over from an interrupted trim
+
+        self.file.seek(SeekFrom::Start(0))?;
+        let mut reader = BufReader::new(&mut self.file);
+        let mut writer = BufWriter::new(&mut kept);
+        let mut header_buf = [0u8; FrameHeader::SIZE];
+        // `open` and `append` leave only whole frames in the file.
+        while !reader.fill_buf()?.is_empty() {
+            reader.read_exact(&mut header_buf)?;
+            let header = FrameHeader::from_bytes(&header_buf).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "damaged journal frame")
+            })?;
+            let len = u64::from(header.payload_len);
+            let copied = if header.tick < tick {
+                io::copy(&mut (&mut reader).take(len), &mut io::sink())?
+            } else {
+                writer.write_all(&header_buf)?;
+                io::copy(&mut (&mut reader).take(len), &mut writer)?
+            };
+            if copied != len {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+        writer.flush()?;
+        drop(writer);
+        kept.sync_all()?;
+        std::fs::rename(&tmp_path, &self.path)?;
+        self.file = kept;
+
+        // Make the rename itself durable; directories cannot be synced on Windows.
+        #[cfg(unix)]
+        if let Some(dir) = self.path.parent() {
+            let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+            File::open(dir)?.sync_all()?;
+        }
+        Ok(())
     }
 
     /// Force synchronous flush and sync to disk.
