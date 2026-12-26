@@ -1,12 +1,16 @@
 use transport_dashboard::{CompanyLedger, TelemetryEngine};
 use transport_render::{
     Camera, Color, FrameInterpolator, ProjectionMode, SceneBuilder, SoftwareFramebuffer,
+    Vec2, CURATED_SPRITES,
 };
 use transport_scenario::{MapGenConfig, MapGenerator, ScenarioController, ScenarioDefinition};
 use transport_sim::{Command, CommandResult, Simulator, World};
 use transport_types::{RoadBits, RoadStopType, RoadType, TileIndex};
 use transport_world::MapSize;
 use wasm_bindgen::prelude::*;
+
+/// Below this, a frame would draw several times more pixels than are shown.
+const MIN_ZOOM: f32 = 0.5;
 
 /// High-level session bridge designed for WebAssembly or embedded canvas hosts.
 pub struct WasmGameSession {
@@ -15,6 +19,8 @@ pub struct WasmGameSession {
     pub interpolator: FrameInterpolator,
     pub framebuffer: SoftwareFramebuffer,
     pub rgba_bytes: Vec<u8>,
+    /// Output of `scale_framebuffer`, kept to reuse its allocation
+    scaled: Vec<u32>,
     pub scenario: ScenarioController,
     pub telemetry: TelemetryEngine,
     pub ledger: CompanyLedger,
@@ -31,9 +37,12 @@ impl WasmGameSession {
 
         let world = MapGenerator::generate(&config);
         let mut camera = Camera::new(width as f32, height as f32, ProjectionMode::Isometric);
-        camera.offset = transport_render::Vec2::new(
-            width as f32 / 2.0,
-            (height as f32 / 4.0).max(50.0),
+        let middle = TileIndex::new(config.size.width / 2, config.size.height / 2);
+        let elevation = world.map.get(middle).map_or(0, |t| t.base.height);
+        let start = camera.world_to_screen(middle, (8, 8), elevation);
+        camera.offset = Vec2::new(
+            camera.offset.x + width as f32 / 2.0 - start.x,
+            camera.offset.y + height as f32 / 2.0 - start.y,
         );
 
         let interpolator = FrameInterpolator::new();
@@ -51,6 +60,7 @@ impl WasmGameSession {
             interpolator,
             framebuffer,
             rgba_bytes,
+            scaled: Vec::new(),
             scenario,
             telemetry,
             ledger,
@@ -104,10 +114,46 @@ impl WasmGameSession {
 
     /// Render a frame with sub-tick interpolation factor alpha into the internal framebuffer.
     pub fn render(&mut self, alpha: f32) -> &[u32] {
+        // Sprites have one size, so draw the visible area at 1:1 and scale
+        // the finished picture.
+        let zoom = self.camera.zoom;
+        let mut camera = self.camera.clone();
+        camera.zoom = 1.0;
+        camera.viewport_width = (self.camera.viewport_width / zoom).ceil();
+        camera.viewport_height = (self.camera.viewport_height / zoom).ceil();
+        // Whole pixels, so neighbouring sprites round the same way.
+        let half_width = camera.viewport_width / 2.0;
+        let origin_x = (self.camera.offset.x + self.camera.viewport_width / 2.0) / zoom;
+        camera.offset = Vec2::new(
+            origin_x.round() - half_width,
+            (self.camera.offset.y / zoom).round(),
+        );
+
+        let (width, height) = (self.framebuffer.width, self.framebuffer.height);
         let mut scene = SceneBuilder::new();
-        scene.build(&self.sim.world, &self.interpolator, &self.camera, alpha);
-        scene.render(&mut self.framebuffer, &self.camera, Color::rgba(20, 30, 45, 255));
+        scene.build(&self.sim.world, &self.interpolator, &camera, alpha);
+        scene.render(&mut self.framebuffer, &camera, Color::rgba(20, 30, 45, 255));
+        if zoom != 1.0 {
+            self.scale_framebuffer(width, height);
+        }
         &self.framebuffer.pixels
+    }
+
+    /// Resample the framebuffer to `width` x `height`, nearest neighbour.
+    fn scale_framebuffer(&mut self, width: u32, height: u32) {
+        let zoom = self.camera.zoom;
+        let source = &self.framebuffer;
+        let nearest = |i: u32, len: u32| ((i as f32 / zoom) as u32).min(len - 1) as usize;
+        let columns: Vec<usize> = (0..width).map(|x| nearest(x, source.width)).collect();
+        self.scaled.clear();
+        for y in 0..height {
+            let start = nearest(y, source.height) * source.width as usize;
+            let row = &source.pixels[start..start + source.width as usize];
+            self.scaled.extend(columns.iter().map(|&x| row[x]));
+        }
+        std::mem::swap(&mut self.framebuffer.pixels, &mut self.scaled);
+        self.framebuffer.width = width;
+        self.framebuffer.height = height;
     }
 
     /// Render and return raw pointer to RGBA byte buffer.
@@ -131,18 +177,38 @@ impl WasmGameSession {
 
     /// Pan camera by screen pixel offsets.
     pub fn pan(&mut self, dx: f32, dy: f32) {
-        self.camera.pan(transport_render::Vec2::new(dx, dy));
+        self.camera.pan(Vec2::new(dx, dy));
     }
 
     /// Zoom camera around center.
     pub fn zoom(&mut self, factor: f32) {
-        self.camera.set_zoom(self.camera.zoom * factor);
+        let center = Vec2::new(
+            self.camera.viewport_width / 2.0,
+            self.camera.viewport_height / 2.0,
+        );
+        self.zoom_at(factor, center.x, center.y);
+    }
+
+    /// Zoom camera, keeping the point at screen position (x, y) in place.
+    pub fn zoom_at(&mut self, factor: f32, x: f32, y: f32) {
+        let before = self.camera.zoom;
+        self.camera.set_zoom((before * factor).max(MIN_ZOOM));
+        let scale = self.camera.zoom / before;
+        // `world_to_screen` adds half the viewport width to x, but nothing to y.
+        let x = x - self.camera.viewport_width / 2.0;
+        self.camera.offset.x = x - (x - self.camera.offset.x) * scale;
+        self.camera.offset.y = y - (y - self.camera.offset.y) * scale;
+    }
+
+    /// Replace a placeholder with a sprite from its PNG bytes.
+    pub fn load_sprite(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.framebuffer.atlas.load_curated_sprite(name, bytes)
     }
 
     /// Unproject screen coordinate to world TileIndex.
     pub fn screen_to_tile(&self, sx: f32, sy: f32) -> Option<TileIndex> {
         self.camera
-            .screen_to_world(transport_render::Vec2::new(sx, sy))
+            .screen_to_world(Vec2::new(sx, sy))
     }
 
     /// Raw pointer to pixel buffer (for Wasm linear memory access).
@@ -512,6 +578,23 @@ impl WasmEngine {
     /// Zoom camera with relative factor.
     pub fn zoom(&mut self, factor: f32) {
         self.session.zoom(factor);
+    }
+
+    /// Zoom camera, keeping the point at screen position (x, y) in place.
+    pub fn zoom_at(&mut self, factor: f32, x: f32, y: f32) {
+        self.session.zoom_at(factor, x, y);
+    }
+
+    /// Paths of the sprites to pass to `load_sprite`.
+    pub fn sprite_names() -> Vec<String> {
+        CURATED_SPRITES.iter().map(|(name, _)| name.to_string()).collect()
+    }
+
+    /// Replace a placeholder with a sprite from its PNG bytes.
+    pub fn load_sprite(&mut self, name: &str, bytes: &[u8]) -> Result<(), JsValue> {
+        self.session
+            .load_sprite(name, bytes)
+            .map_err(|e| JsValue::from_str(&e))
     }
 
     /// Unproject screen coordinate to encoded packed tile `(y << 16) | x`.

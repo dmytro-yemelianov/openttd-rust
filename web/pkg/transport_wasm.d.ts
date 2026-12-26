@@ -56,6 +56,10 @@ export class WasmEngine {
      */
     height(): number;
     /**
+     * Replace a placeholder with a sprite from its PNG bytes.
+     */
+    load_sprite(name: string, bytes: Uint8Array): void;
+    /**
      * Construct a new simulation engine instance.
      */
     constructor(width: number, height: number, seed: bigint);
@@ -105,6 +109,10 @@ export class WasmEngine {
      */
     spawn_truck(x: number, y: number): boolean;
     /**
+     * Paths of the sprites to pass to `load_sprite`.
+     */
+    static sprite_names(): string[];
+    /**
      * Submit a command JSON payload for authoritative simulation execution.
      */
     submit_command_json(cmd_json: string): boolean;
@@ -124,6 +132,10 @@ export class WasmEngine {
      * Zoom camera with relative factor.
      */
     zoom(factor: number): void;
+    /**
+     * Zoom camera, keeping the point at screen position (x, y) in place.
+     */
+    zoom_at(factor: number, x: number, y: number): void;
 }
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -142,6 +154,9 @@ export interface InitOutput {
     readonly wasmengine_resize: (a: number, b: number, c: number) => void;
     readonly wasmengine_pan: (a: number, b: number, c: number) => void;
     readonly wasmengine_zoom: (a: number, b: number) => void;
+    readonly wasmengine_zoom_at: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmengine_sprite_names: () => [number, number];
+    readonly wasmengine_load_sprite: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly wasmengine_screen_to_tile: (a: number, b: number, c: number) => number;
     readonly wasmengine_telemetry_json: (a: number) => [number, number];
     readonly wasmengine_submit_command_json: (a: number, b: number, c: number) => number;
@@ -164,6 +179,8 @@ export interface InitOutput {
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __externref_table_dealloc: (a: number) => void;
+    readonly __externref_drop_slice: (a: number, b: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

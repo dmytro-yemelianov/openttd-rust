@@ -22,7 +22,7 @@ Gates below were re-run on 2026-09-13 at `feat/horizon-3-roads-bridges-aviation`
   - `transport-cli`: Runnable CLI binary with live ANSI viewport, telemetry dashboard, interactive/demo modes.
   - `transport-wasm`: WebAssembly bridge and HTML5 Canvas host.
 
-- **315/315 Passing Tests**: `cargo test --workspace --locked` passes 100% across all crates.
+- **321/321 Passing Tests**: `cargo test --workspace --locked` passes 100% across all crates.
 - **Zero Compiler & Clippy Warnings**: `cargo clippy --workspace --locked --all-targets -- -D warnings` is clean.
 - **Formal Verification in Lean 4**: `lake build` completes in 19 jobs with zero errors — `Transport.lean` plus 16 `Transport.*` proof modules (RoadTopology, BridgeTunnel, Aviation, Render, WorldRender, Atlas, Scenario, Dashboard, Tools, RingBuffer, PeepEconomy, JournalIntegrity, PathfindingBudget, TraceEquivalence, IDValidity, PersonLocation).
 - **Automated CI/CD**: `.github/workflows/rust.yml` enforces `cargo check`, `cargo clippy -D warnings`, `cargo test`, `lake build` and `tools/check_lean_coverage.py` on all pushes and PRs.

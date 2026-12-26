@@ -255,7 +255,7 @@ fn test_sprite_atlas_load_curated_and_fallback() {
     // Test loading curated assets from disk
     let curated_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sprites/curated");
     if curated_path.exists() {
-        let mut atlas = SpriteAtlas::new();
+        let mut atlas = transport_render::SpriteAtlas::new();
         let loaded = atlas
             .load_curated_assets(&curated_path)
             .expect("Loading curated assets must succeed");
@@ -411,4 +411,34 @@ fn test_export_rendered_scene_image() {
     let out_path = out_dir.join("rendered_scene.bmp");
     fs::write(&out_path, &bmp).expect("Failed to write rendered_scene.bmp");
     assert!(out_path.exists());
+}
+
+#[test]
+fn building_sprites_include_their_walls_down_to_the_ground() {
+    use std::path::Path;
+    use transport_world::town::BuildingKind;
+
+    let mut atlas = transport_render::SpriteAtlas::new();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sprites/curated");
+    atlas.load_curated_assets(&dir).unwrap();
+    for kind in [BuildingKind::Residential, BuildingKind::Commercial] {
+        let sprite = atlas.get(&SpriteId::Building(kind)).unwrap();
+        let lowest = sprite.pixels.iter().rposition(|p| p >> 24 != 0).unwrap() as i32
+            / sprite.width as i32;
+        // The tile's front corner is 16 pixels below its centre.
+        let below_centre = lowest - sprite.origin_y;
+        assert!((4..=16).contains(&below_centre), "{kind:?} ends at {below_centre}");
+    }
+}
+
+/// The browser is served its own copy of the curated sprites.
+#[test]
+fn web_sprites_match_the_curated_ones() {
+    use std::path::Path;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (name, _) in transport_render::atlas::CURATED_SPRITES {
+        let curated = std::fs::read(root.join("assets/sprites/curated").join(name)).unwrap();
+        let web = std::fs::read(root.join("web/assets/sprites").join(name)).unwrap();
+        assert!(curated == web, "{name} differs");
+    }
 }
