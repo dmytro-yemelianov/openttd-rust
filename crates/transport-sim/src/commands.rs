@@ -158,13 +158,18 @@ impl World {
                         return CommandResult::Failure(f);
                     }
                 }
-                let cost = Money(
-                    transport_economy::costs::construction_cost(
-                        transport_economy::costs::ConstructionKind::Station,
-                    )
-                    .0
-                    .saturating_mul(tiles.len() as i64),
-                );
+                let cost = tiles.iter().fold(Money(0), |sum, t| {
+                    let on_water = self
+                        .map
+                        .get(*t)
+                        .is_some_and(|tile| tile.base.kind == transport_types::enum_::TileKind::Water);
+                    let kind = if on_water {
+                        transport_economy::costs::ConstructionKind::Dock
+                    } else {
+                        transport_economy::costs::ConstructionKind::Station
+                    };
+                    sum.saturating_add(transport_economy::costs::construction_cost(kind))
+                });
                 let station_id = match self.next_station_id_checked() {
                     Ok(id) => id,
                     Err(f) => return CommandResult::Failure(f),
@@ -646,7 +651,7 @@ impl World {
                 rail_type,
             } => {
                 let cost = transport_economy::costs::construction_cost(
-                    transport_economy::costs::ConstructionKind::RailTile,
+                    transport_economy::costs::ConstructionKind::RailTile { rail_type: *rail_type },
                 );
                 let company = match self.companies.get_mut(company_id) {
                     Some(c) => c,
@@ -704,7 +709,7 @@ impl World {
                 signal,
                 one_way,
             } => {
-                let cost = Money(50);
+                let cost = transport_economy::costs::construction_cost(transport_economy::costs::ConstructionKind::Signal);
                 let company = match self.companies.get_mut(company_id) {
                     Some(c) => c,
                     None => {
@@ -880,7 +885,7 @@ impl World {
                 if let Err(f) = self.check_tile_owner(*tile, *company_id) {
                     return CommandResult::Failure(f);
                 }
-                let cost = Money(250);
+                let cost = transport_economy::costs::construction_cost(transport_economy::costs::ConstructionKind::RoadStop);
                 let company = match self.companies.get(company_id) {
                     Some(c) => c,
                     None => {
@@ -1056,6 +1061,7 @@ impl World {
                     transport_economy::costs::ConstructionKind::Bridge {
                         length: total_tiles,
                         bridge_type: *bridge_type,
+                        mode: *transport_mode,
                     },
                 );
                 if company.money.0 < cost.0 {
@@ -1266,6 +1272,7 @@ impl World {
                 let cost = transport_economy::costs::construction_cost(
                     transport_economy::costs::ConstructionKind::Tunnel {
                         length: total_tiles,
+                        mode: *transport_mode,
                     },
                 );
                 if company.money.0 < cost.0 {

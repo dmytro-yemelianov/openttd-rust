@@ -126,6 +126,7 @@ fn test_step_tick_pays_real_cargo_delivery_revenue_into_the_ledger() {
 #[test]
 fn test_rail_demo_running_cost_and_maintenance_populate_the_ledger() {
     let mut app = GameApp::new_rail_demo();
+    app.world.infrastructure_maintenance = true;
 
     // Two owned stations and owned rail track already exist in this demo,
     // and both trains own an engine, so both running cost and

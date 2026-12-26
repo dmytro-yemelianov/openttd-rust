@@ -2,8 +2,9 @@
 
 use crate::tuning;
 use transport_types::aviation::AirportType;
-use transport_types::bridge_tunnel::BridgeType;
+use transport_types::bridge_tunnel::{BridgeType, TransportMode};
 use transport_types::enum_::VehicleKind;
+use transport_types::rail::RailType;
 use transport_types::unit::Money;
 
 /// Cost of running one vehicle for one economy period, from its yearly running cost.
@@ -46,90 +47,169 @@ pub fn resale_value(purchase_price: Money, age_periods: u32) -> Money {
     )
 }
 
-/// How much infrastructure one company owns, for maintenance purposes.
+/// What one company owns, in the pieces that OpenTTD counts for the upkeep (`CompanyInfrastructure`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InfrastructureCounts {
-    pub rail_tiles: u32,
-    pub road_tiles: u32,
-    pub stations: u32,
-    pub airports: u32,
-    pub bridges: u32,
-    pub tunnels: u32,
+    /// Track pieces of each [`RailType`]
+    pub rail_pieces: [u32; 4],
+    /// Signals; one for each direction it shows
+    pub signals: u32,
+    /// Road pieces: a straight road tile has two
+    pub road_pieces: u32,
+    /// Tiles of stations other than airports
+    pub station_tiles: u32,
+    /// Sum of `AirportSpec::maintenance_cost`
+    pub airport_factor: u32,
 }
 
-/// Maintenance owed for one period. Non-decreasing in every count; never
-/// negative.
+impl InfrastructureCounts {
+    pub fn add_airport(&mut self, airport_type: AirportType) {
+        self.airport_factor = self.airport_factor.saturating_add(airport_spec(airport_type).1);
+    }
+
+    pub fn add_rail(&mut self, rail_type: RailType, pieces: u32) {
+        let count = &mut self.rail_pieces[rail_type as usize];
+        *count = count.saturating_add(pieces);
+    }
+}
+
+/// `RailTypeInfo::cost_multiplier`, and `maintenance_multiplier`, which is the same (`table/railtypes.h`).
+fn rail_factor(rail_type: usize) -> i64 {
+    [8, 12, 16, 24][rail_type]
+}
+
+/// Price without the terrain, and `maintenance_cost`: `table/airport_defaults.h`.
+fn airport_spec(airport_type: AirportType) -> (i64, u32) {
+    let (tiles, upkeep) = match airport_type {
+        AirportType::SmallAirfield => (4 * 3, 7),
+        AirportType::CityAirport => (6 * 6, 24),
+        AirportType::MetropolitanAirport => (6 * 6, 28),
+        AirportType::Heliport => (1, 4),
+    };
+    (tiles * tuning::PRICE_AIRPORT_TILE, upkeep)
+}
+
+/// Square root, rounded to the nearest integer.
+///
+/// C++: core/math_func.cpp IntSqrt
+fn rounded_sqrt(n: i64) -> i64 {
+    let root = n.max(0).isqrt();
+    root + i64::from(n - root * root > root)
+}
+
+/// Upkeep of a network for one month. It grows faster than the network: large ones cost more per piece.
+///
+/// OpenTTD charges it only with the setting `economy.infrastructure_maintenance`; here it is always on.
+///
+/// C++: economy.cpp CompaniesGenStatistics
 pub fn infrastructure_maintenance(counts: InfrastructureCounts) -> Money {
-    let total = (counts.rail_tiles as i64).saturating_mul(tuning::MAINTENANCE_PER_RAIL_TILE)
-        + (counts.road_tiles as i64).saturating_mul(tuning::MAINTENANCE_PER_ROAD_TILE)
-        + (counts.stations as i64).saturating_mul(tuning::MAINTENANCE_PER_STATION)
-        + (counts.airports as i64).saturating_mul(tuning::MAINTENANCE_PER_AIRPORT)
-        + (counts.bridges as i64).saturating_mul(tuning::MAINTENANCE_PER_BRIDGE)
-        + (counts.tunnels as i64).saturating_mul(tuning::MAINTENANCE_PER_TUNNEL);
-    Money(total)
+    let scaled = |price: i64, pieces: i64, total: i64, shift: u32| {
+        price.saturating_mul(pieces).saturating_mul(1 + rounded_sqrt(total)) >> shift
+    };
+    let rail_total = counts.rail_pieces.iter().map(|&n| i64::from(n)).sum();
+    let mut cost: i64 = 0;
+    for (rail_type, &pieces) in counts.rail_pieces.iter().enumerate() {
+        cost += scaled(tuning::UPKEEP_RAIL * rail_factor(rail_type), pieces.into(), rail_total, 11);
+    }
+    let (signals, road, stations) = (counts.signals.into(), counts.road_pieces.into(), counts.station_tiles.into());
+    cost += scaled(tuning::UPKEEP_RAIL * 15, signals, signals, 8);
+    cost += scaled(tuning::UPKEEP_ROAD * tuning::ROAD_UPKEEP_FACTOR, road, road, 12);
+    cost += scaled(tuning::UPKEEP_STATION, stations, stations, 7);
+    cost += (tuning::UPKEEP_AIRPORT * i64::from(counts.airport_factor)) >> 3;
+    Money(cost)
 }
 
 /// A thing that can be built, for costing purposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConstructionKind {
-    RailTile,
+    /// One track piece
+    RailTile { rail_type: RailType },
+    /// One road piece; a straight road tile has two
     RoadTile,
+    Signal,
+    /// A bus stop or a truck bay
+    RoadStop,
+    /// A station tile on land, with its track
     Station,
-    Bridge {
-        length: u32,
-        bridge_type: BridgeType,
-    },
-    Tunnel {
-        length: u32,
-    },
-    Airport {
-        airport_type: AirportType,
-    },
+    /// A station tile on water
+    Dock,
+    /// `length` counts every tile, both ramps too
+    Bridge { length: u32, bridge_type: BridgeType, mode: TransportMode },
+    /// `length` counts every tile, both portals too
+    Tunnel { length: u32, mode: TransportMode },
+    Airport { airport_type: AirportType },
 }
 
-/// Per-tile cost for one span tile of the given bridge type. No catch-all
-/// arm: a new `BridgeType` variant must be priced explicitly here.
-fn bridge_cost_per_tile(bridge_type: BridgeType) -> i64 {
-    match bridge_type {
-        BridgeType::Wooden => tuning::COST_BRIDGE_WOODEN_PER_TILE,
-        BridgeType::SteelGirder => tuning::COST_BRIDGE_STEEL_GIRDER_PER_TILE,
-        BridgeType::Suspension => tuning::COST_BRIDGE_SUSPENSION_PER_TILE,
-        BridgeType::TubularSilicon => tuning::COST_BRIDGE_TUBULAR_SILICON_PER_TILE,
-    }
-}
-
-/// Capital cost for the given airport class. No catch-all arm: a new
-/// `AirportType` variant must be priced explicitly here.
-fn airport_cost(airport_type: AirportType) -> i64 {
-    match airport_type {
-        AirportType::SmallAirfield => tuning::COST_AIRPORT_SMALL,
-        AirportType::CityAirport => tuning::COST_AIRPORT_CITY,
-        AirportType::MetropolitanAirport => tuning::COST_AIRPORT_METRO,
-        AirportType::Heliport => tuning::COST_AIRPORT_HELIPORT,
-    }
-}
-
-/// One-off cost of building something. Always strictly positive: nothing in
-/// this simulation is free to build.
+/// How the price of a bridge grows with its length.
 ///
-/// `length` fields count tiles actually charged for (e.g. the full ramp-to-ramp
-/// tile span of a bridge, or the full portal-to-portal tile span of a
-/// tunnel), matching what the command handlers already summed before this
-/// table existed. A `length` of 0 is treated as 1: even a nominally
-/// zero-length tunnel is still a bored portal pair, so it is never free.
+/// C++: tunnelbridge_cmd.cpp CalcBridgeLenCostFactor
+fn bridge_length_factor(length: u32) -> i64 {
+    if length < 2 {
+        return length.into();
+    }
+    let (mut left, mut factor, mut delta) = (i64::from(length) - 2, 2, 1);
+    while left > 0 {
+        let step = left.min(delta);
+        factor += step * delta;
+        left -= step;
+        delta += 1;
+    }
+    factor
+}
+
+/// Price of a bridge without the track on it. `length` counts both ramps.
+///
+/// C++: tunnelbridge_cmd.cpp CmdBuildBridge
+pub fn bridge_price(length: u32, bridge_type: BridgeType) -> Money {
+    // `BridgeSpec::price` of the wooden, steel girder, steel suspension and tubular bridge (`table/bridge_land.h`)
+    let factor = match bridge_type {
+        BridgeType::Wooden => 80,
+        BridgeType::SteelGirder => 144,
+        BridgeType::Suspension => 185,
+        BridgeType::TubularSilicon => 255,
+    };
+    Money((bridge_length_factor(length) * tuning::PRICE_BRIDGE * factor) >> 8)
+}
+
+/// Price of a tunnel without the track in it. `length` counts both portals.
+///
+/// C++: tunnelbridge_cmd.cpp CmdBuildTunnel
+fn tunnel_price(length: u32) -> i64 {
+    let (mut cost, mut shift, mut bump) = (0i64, tuning::TUNNEL_FIRST_SHIFT, tuning::TUNNEL_FIRST_BUMP);
+    for tile in 1..=length.saturating_sub(2) {
+        if tile == bump {
+            shift += 1;
+            bump *= 2;
+        }
+        cost = cost.saturating_add(tuning::PRICE_TUNNEL);
+        cost = cost.saturating_add(cost >> shift);
+    }
+    cost.saturating_add(2 * tuning::PRICE_TUNNEL)
+}
+
+/// Price of the track or road along a bridge or tunnel.
+fn track_price(length: u32, mode: TransportMode) -> i64 {
+    let per_tile = match mode {
+        TransportMode::Rail => tuning::PRICE_RAIL_PIECE,
+        TransportMode::Road => 2 * tuning::PRICE_ROAD_PIECE,
+    };
+    i64::from(length) * per_tile
+}
+
+/// One-off cost of building something, without clearing or shaping the land. Always positive.
 pub fn construction_cost(kind: ConstructionKind) -> Money {
     let cost = match kind {
-        ConstructionKind::RailTile => tuning::COST_RAIL_TILE,
-        ConstructionKind::RoadTile => tuning::COST_ROAD_TILE,
-        ConstructionKind::Station => tuning::COST_STATION,
-        ConstructionKind::Bridge {
-            length,
-            bridge_type,
-        } => (length.max(1) as i64).saturating_mul(bridge_cost_per_tile(bridge_type)),
-        ConstructionKind::Tunnel { length } => {
-            (length.max(1) as i64).saturating_mul(tuning::COST_TUNNEL_PER_TILE)
+        ConstructionKind::RailTile { rail_type } => (tuning::PRICE_RAIL_PIECE * rail_factor(rail_type as usize)) >> 3,
+        ConstructionKind::RoadTile => tuning::PRICE_ROAD_PIECE,
+        ConstructionKind::Signal => tuning::PRICE_SIGNAL,
+        ConstructionKind::RoadStop => tuning::PRICE_ROAD_STOP,
+        ConstructionKind::Station => tuning::PRICE_RAIL_STATION + tuning::PRICE_RAIL_PIECE,
+        ConstructionKind::Dock => tuning::PRICE_DOCK,
+        ConstructionKind::Bridge { length, bridge_type, mode } => {
+            bridge_price(length, bridge_type).0 + track_price(length, mode)
         }
-        ConstructionKind::Airport { airport_type } => airport_cost(airport_type),
+        ConstructionKind::Tunnel { length, mode } => tunnel_price(length).saturating_add(track_price(length, mode)),
+        ConstructionKind::Airport { airport_type } => airport_spec(airport_type).0,
     };
     Money(cost.max(1))
 }
@@ -195,11 +275,11 @@ mod tests {
     #[test]
     fn maintenance_grows_with_the_network() {
         let small = InfrastructureCounts {
-            rail_tiles: 10,
+            rail_pieces: [10, 0, 0, 0],
             ..InfrastructureCounts::default()
         };
         let large = InfrastructureCounts {
-            rail_tiles: 100,
+            rail_pieces: [100, 0, 0, 0],
             ..InfrastructureCounts::default()
         };
         assert!(infrastructure_maintenance(large) > infrastructure_maintenance(small));
@@ -208,28 +288,29 @@ mod tests {
     #[test]
     fn an_airport_costs_more_than_a_station() {
         let airport = InfrastructureCounts {
-            airports: 1,
+            airport_factor: 4,
             ..InfrastructureCounts::default()
         };
         let station = InfrastructureCounts {
-            stations: 1,
+            station_tiles: 1,
             ..InfrastructureCounts::default()
         };
         assert!(infrastructure_maintenance(airport) > infrastructure_maintenance(station));
     }
 
     use transport_types::aviation::AirportType;
-    use transport_types::bridge_tunnel::BridgeType;
 
     #[test]
     fn a_longer_bridge_costs_more() {
         let short = construction_cost(ConstructionKind::Bridge {
             length: 3,
             bridge_type: BridgeType::SteelGirder,
+            mode: TransportMode::Rail,
         });
         let long = construction_cost(ConstructionKind::Bridge {
             length: 12,
             bridge_type: BridgeType::SteelGirder,
+            mode: TransportMode::Rail,
         });
         assert!(long > short);
     }
@@ -239,10 +320,12 @@ mod tests {
         let wooden = construction_cost(ConstructionKind::Bridge {
             length: 6,
             bridge_type: BridgeType::Wooden,
+            mode: TransportMode::Rail,
         });
         let suspension = construction_cost(ConstructionKind::Bridge {
             length: 6,
             bridge_type: BridgeType::Suspension,
+            mode: TransportMode::Rail,
         });
         assert!(suspension > wooden);
     }
@@ -252,8 +335,9 @@ mod tests {
         let bridge = construction_cost(ConstructionKind::Bridge {
             length: 8,
             bridge_type: BridgeType::SteelGirder,
+            mode: TransportMode::Rail,
         });
-        let tunnel = construction_cost(ConstructionKind::Tunnel { length: 8 });
+        let tunnel = construction_cost(ConstructionKind::Tunnel { length: 8, mode: TransportMode::Rail });
         assert!(tunnel > bridge);
     }
 
@@ -270,11 +354,11 @@ mod tests {
 
     #[test]
     fn every_construction_costs_something() {
-        assert!(construction_cost(ConstructionKind::RailTile) > Money::ZERO);
+        assert!(construction_cost(ConstructionKind::RailTile { rail_type: RailType::Normal }) > Money::ZERO);
         assert!(construction_cost(ConstructionKind::RoadTile) > Money::ZERO);
         assert!(construction_cost(ConstructionKind::Station) > Money::ZERO);
         assert!(
-            construction_cost(ConstructionKind::Tunnel { length: 0 }) > Money::ZERO,
+            construction_cost(ConstructionKind::Tunnel { length: 0, mode: TransportMode::Rail }) > Money::ZERO,
             "a zero-length tunnel is still a portal pair"
         );
     }

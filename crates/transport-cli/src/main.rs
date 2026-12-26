@@ -17,6 +17,7 @@ fn print_help() {
     println!("  --demo-rail      Run live PBS railway demo (360 ticks with animated ASCII/ANSI train tracking)");
     println!("  --demo-road      Run live road transit demo (360 ticks with animated ASCII/ANSI bus & truck tracking)");
     println!("  --demo-aviation  Run live regional aviation demo (360 ticks with animated airport & aircraft flight)");
+    println!("  --infrastructure-maintenance  Charge monthly upkeep for track, roads, stations and airports");
     println!("  --json           Run for 100 ticks and export state as JSON");
     println!("  --prometheus     Run for 100 ticks and export metrics in Prometheus format");
     println!("  --snapshot <P>   Render full isometric graphical viewport to PNG file at path P");
@@ -32,6 +33,7 @@ fn main() {
     let mut is_demo_road = false;
     let mut is_demo_aviation = false;
     let mut is_demo_scenic = false;
+    let mut infrastructure_maintenance = false;
     let mut export_mode_json = false;
     let mut export_mode_prom = false;
     let mut snapshot_path: Option<String> = None;
@@ -61,6 +63,10 @@ fn main() {
             }
             "--demo-scenic" | "--scenic" => {
                 is_demo_scenic = true;
+                i += 1;
+            }
+            "--infrastructure-maintenance" => {
+                infrastructure_maintenance = true;
                 i += 1;
             }
             "--json" => {
@@ -109,6 +115,7 @@ fn main() {
         let scenario = ScenarioDefinition::default();
         GameApp::new(scenario)
     };
+    app.world.infrastructure_maintenance = infrastructure_maintenance;
 
     if export_mode_json {
         app.run_ticks(ticks);

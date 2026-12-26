@@ -51,6 +51,20 @@ function Recorder::Prices() {
 				+ " " + AIEngine.GetCapacity(e) + " " + AIEngine.GetPower(e) + " " + AIEngine.GetWeight(e) + " " + AIEngine.GetMaxTractiveEffort(e) + " " + AIEngine.GetName(e));
 		}
 	}
+	foreach (t, _ in AIRailTypeList()) {
+		Say("build_prices", "rail_type_" + t + " " + AIRail.GetBuildCost(t, AIRail.BT_TRACK));
+		Say("build_prices", "rail_factor_" + t + " " + AIRail.GetMaintenanceCostFactor(t));
+	}
+	Say("build_prices", "road_factor " + AIRoad.GetMaintenanceCostFactor(AIRoad.ROADTYPE_ROAD));
+	foreach (name, t in { small = AIAirport.AT_SMALL, large = AIAirport.AT_LARGE, metropolitan = AIAirport.AT_METROPOLITAN, heliport = AIAirport.AT_HELIPORT }) {
+		if (AIAirport.GetPrice(t) >= 0) Say("build_prices", "airport_" + name + " " + AIAirport.GetPrice(t)); // -1: not sold this year
+		Say("build_prices", "airport_upkeep_" + name + " " + AIAirport.GetMonthlyMaintenanceCost(t));
+	}
+	/* Columns: id, length with both ramps, price without the track, name. */
+	for (local b = 0; b < 13; b++) {
+		if (!AIBridge.IsValidBridge(b)) continue;
+		foreach (n in [2, 3, 4, 5, 6, 8, 10, 14, 16]) Say("bridge_prices", b + " " + n + " " + AIBridge.GetPrice(b, n) + " " + AIBridge.GetName(b, AIVehicle.VT_ROAD));
+	}
 	if (AIDate.GetYear(AIDate.GetCurrentDate()) > 1950) return;
 	Say("build_prices", "rail " + AIRail.GetBuildCost(0, AIRail.BT_TRACK));
 	Say("build_prices", "road " + AIRoad.GetBuildCost(AIRoad.ROADTYPE_ROAD, AIRoad.BT_ROAD));
@@ -59,6 +73,8 @@ function Recorder::Prices() {
 	Say("build_prices", "rail_station " + AIRail.GetBuildCost(0, AIRail.BT_STATION));
 	Say("build_prices", "dock " + AIMarine.GetBuildCost(AIMarine.BT_DOCK));
 	Say("build_prices", "ship_depot " + AIMarine.GetBuildCost(AIMarine.BT_DEPOT));
+	Say("build_prices", "truck_stop " + AIRoad.GetBuildCost(AIRoad.ROADTYPE_ROAD, AIRoad.BT_TRUCK_STOP));
+	Say("build_prices", "signal " + AIRail.GetBuildCost(0, AIRail.BT_SIGNAL));
 	Say("build_prices", "small_airport " + AIAirport.GetPrice(AIAirport.AT_SMALL));
 }
 
@@ -104,6 +120,57 @@ function Recorder::Water() {
 	Follow("ship_run", v, s, 1500);
 }
 
+/* Columns: what, pieces the company owns, monthly upkeep. */
+function Upkeep(what, kind) {
+	Say("upkeep", what + " " + AIInfrastructure.GetInfrastructurePieceCount(AICompany.COMPANY_SELF, kind) + " " + AIInfrastructure.GetMonthlyInfrastructureCosts(AICompany.COMPANY_SELF, kind));
+}
+
+function Recorder::Network() {
+	local n = 24, s = FindStrip(n, 1, false), at = function(i):(s) { return s + i; };
+	Upkeep("rail", AIInfrastructure.INFRASTRUCTURE_RAIL);
+	for (local i = 1; i < n - 1; i++) {
+		Must(AIRail.BuildRail(at(i - 1), at(i), at(i + 1)), "rail piece");
+		Upkeep("rail", AIInfrastructure.INFRASTRUCTURE_RAIL);
+	}
+	for (local i = 2; i < n - 2; i += 2) {
+		Must(AIRail.BuildSignal(at(i), at(i + 1), i % 4 == 0 ? AIRail.SIGNALTYPE_PBS : AIRail.SIGNALTYPE_NORMAL_TWOWAY), "signal");
+		Upkeep(i % 4 == 0 ? "signal" : "signal_twoway", AIInfrastructure.INFRASTRUCTURE_SIGNALS);
+	}
+	s = FindStrip(n, 1, false);
+	Upkeep("road", AIInfrastructure.INFRASTRUCTURE_ROAD);
+	for (local i = 1; i < n; i++) {
+		Must(AIRoad.BuildRoad(s + i - 1, s + i), "road piece");
+		Upkeep("road", AIInfrastructure.INFRASTRUCTURE_ROAD);
+	}
+	Upkeep("station", AIInfrastructure.INFRASTRUCTURE_STATION);
+	for (local i = 2; i < n - 2; i += 3) {
+		Must(AIRoad.BuildDriveThroughRoadStation(s + i, s + i + 1, AIRoad.ROADVEHTYPE_BUS, AIStation.STATION_NEW), "stop");
+		Upkeep("station", AIInfrastructure.INFRASTRUCTURE_STATION);
+	}
+	s = FindStrip(7, 1, false);
+	Upkeep("before_road_bridge", AIInfrastructure.INFRASTRUCTURE_ROAD);
+	Must(AIBridge.BuildBridge(AIVehicle.VT_ROAD, 0, s + 1, s + 5), "bridge");
+	Upkeep("road_bridge_5", AIInfrastructure.INFRASTRUCTURE_ROAD);
+}
+
+/* What a command would cost, without the clearing of its two end tiles. */
+function Recorder::Tunnels() {
+	local seen = {};
+	for (local t = 1; t < AIMap.GetMapSize(); t++) {
+		local end = AIMap.IsValidTile(t) ? AITunnel.GetOtherTunnelEnd(t) : AIMap.TILE_INVALID;
+		if (!AIMap.IsValidTile(end) || end <= t || AITile.GetComplementSlope(AITile.GetSlope(t)) != AITile.GetSlope(end)) continue;
+		local length = AIMap.DistanceManhattan(t, end) + 1;
+		if (length in seen) continue;
+		local test = AITestMode(), bill = AIAccounting();
+		if (!AITile.DemolishTile(t) || !AITile.DemolishTile(end)) continue;
+		local clear = bill.GetCosts();
+		bill.ResetCosts();
+		if (!AITunnel.BuildTunnel(AIVehicle.VT_RAIL, t)) continue;
+		seen[length] <- true;
+		Say("tunnel_prices", length + " " + (bill.GetCosts() - clear));
+	}
+}
+
 function Recorder::Start() {
 	AICompany.SetLoanAmount(AICompany.GetMaxLoanAmount());
 	this.Prices();
@@ -111,6 +178,8 @@ function Recorder::Start() {
 	/* Direct calls: the game cannot suspend a script inside part.call(). */
 	try { this.Road(); } catch (e) { Say("error", "road: " + e); }
 	try { this.Rail(); } catch (e) { Say("error", "rail: " + e); }
+	try { this.Tunnels(); } catch (e) { Say("error", "tunnels: " + e); }
+	try { this.Network(); } catch (e) { Say("error", "network: " + e); }
 	try { this.Water(); } catch (e) { Say("error", "water: " + e); }
 	Say("done", "");
 	while (true) this.Sleep(1000);

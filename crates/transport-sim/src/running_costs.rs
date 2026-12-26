@@ -14,12 +14,12 @@
 //! each driver -- a prior task failed review for exactly that duplication.
 
 use crate::World;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use transport_economy::costs::{infrastructure_maintenance, running_cost, InfrastructureCounts};
 use transport_economy::tuning;
 use transport_types::enum_::TileKind;
 use transport_types::unit::{Money, Ticks};
-use transport_types::{CompanyID, VehicleID};
+use transport_types::{CompanyID, RailType, SignalType, StationID, TrackBits, TransportMode, VehicleID};
 use transport_world::Vehicle;
 
 /// Age of a vehicle built at `built_at`, in whole economy periods, as of
@@ -130,6 +130,19 @@ pub fn periodic_running_costs(world: &World, tick: Ticks) -> Vec<(CompanyID, Mon
     charges
 }
 
+/// Pieces of the tracks on one tile. Tracks that cross make a junction, which counts as the square.
+///
+/// C++: rail_cmd.cpp CmdBuildSingleRail
+fn rail_pieces(tracks: TrackBits) -> u32 {
+    let parallel = [TrackBits::UPPER.union(TrackBits::LOWER), TrackBits::LEFT.union(TrackBits::RIGHT)];
+    let pieces = tracks.count();
+    if pieces > 1 && !parallel.contains(&tracks) {
+        pieces * pieces
+    } else {
+        pieces
+    }
+}
+
 /// Infrastructure maintenance owed by every company in `world` for the
 /// period ending at `tick`.
 ///
@@ -138,22 +151,19 @@ pub fn periodic_running_costs(world: &World, tick: Ticks) -> Vec<(CompanyID, Mon
 /// must pass the post-`advance_tick` counter, and why both live tick paths
 /// call this same function rather than each computing their own schedule.
 ///
-/// Tallies every station, airport, bridge and tunnel a company owns (via
-/// each entity's own `company_id` -- `None` for stations/airports means
-/// unowned and bills nobody) plus every rail and road tile it owns (via
-/// `Tile.base.owner`, the only place track ownership lives) in ONE pass over
-/// each of `world.stations`, `world.airports`, `world.bridges`,
-/// `world.tunnels` and `world.map` -- not one pass per company. Counting this
-/// way keeps the cost of a period boundary O(network size) rather than
-/// O(network size * company count), which matters once a large map holds
-/// several companies.
+/// Counts what each company owns in the pieces of OpenTTD: track and road
+/// pieces, signals, station tiles and airports. A bridge or tunnel counts as
+/// four times its track. An unowned thing bills nobody. One pass over each
+/// collection, not one per company.
+///
+/// Bills nobody unless [`World::infrastructure_maintenance`] is on.
 ///
 /// Returns one `(company_id, amount)` pair per company that owes a non-zero
 /// maintenance bill this period, in ascending `CompanyID` order (never
 /// `HashMap` order), matching the ordering discipline `periodic_running_costs`
 /// uses for vehicles.
 pub fn periodic_infrastructure_maintenance(world: &World, tick: Ticks) -> Vec<(CompanyID, Money)> {
-    if tick.0 == 0 || tick.0 % tuning::TICKS_PER_PERIOD != 0 {
+    if !world.infrastructure_maintenance || tick.0 == 0 || tick.0 % tuning::TICKS_PER_PERIOD != 0 {
         return Vec::new();
     }
 
@@ -161,38 +171,49 @@ pub fn periodic_infrastructure_maintenance(world: &World, tick: Ticks) -> Vec<(C
     // one pass per company.
     let mut counts: HashMap<CompanyID, InfrastructureCounts> = HashMap::new();
 
-    for station in world.stations.values() {
+    // The station of an airport is paid with the airport.
+    let airport_stations: HashSet<StationID> = world.airports.values().map(|a| a.station_id).collect();
+    for station in world.stations.values().filter(|s| !airport_stations.contains(&s.id)) {
         if let Some(company_id) = station.company_id {
             let entry = counts.entry(company_id).or_default();
-            entry.stations = entry.stations.saturating_add(1);
+            entry.station_tiles = entry.station_tiles.saturating_add(station.tiles.len() as u32);
         }
     }
     for airport in world.airports.values() {
         if let Some(company_id) = airport.company_id {
-            let entry = counts.entry(company_id).or_default();
-            entry.airports = entry.airports.saturating_add(1);
+            counts.entry(company_id).or_default().add_airport(airport.airport_type);
         }
     }
-    for bridge in world.bridges.values() {
-        let entry = counts.entry(bridge.company_id).or_default();
-        entry.bridges = entry.bridges.saturating_add(1);
+    let spans = world.bridges.values().map(|b| (b.company_id, b.transport_mode, b.length));
+    let bores = world.tunnels.values().map(|t| (t.company_id, t.transport_mode, t.length));
+    for (company_id, mode, length) in spans.chain(bores) {
+        // `length` counts the steps between the ends, so there is one tile more.
+        let pieces = (u32::from(length) + 1) * tuning::TUNNEL_BRIDGE_PIECES;
+        let entry = counts.entry(company_id).or_default();
+        match mode {
+            TransportMode::Rail => entry.add_rail(RailType::Normal, pieces),
+            TransportMode::Road => entry.road_pieces = entry.road_pieces.saturating_add(2 * pieces),
+        }
     }
-    for tunnel in world.tunnels.values() {
-        let entry = counts.entry(tunnel.company_id).or_default();
-        entry.tunnels = entry.tunnels.saturating_add(1);
-    }
-    for (_index, tile) in world.map.iter_enumerated() {
+    for (index, tile) in world.map.iter_enumerated() {
         let Some(company_id) = tile.base.owner else {
             continue;
         };
         match tile.base.kind {
             TileKind::Rail => {
+                let Some(info) = world.map.get_rail_info(index) else {
+                    continue;
+                };
                 let entry = counts.entry(company_id).or_default();
-                entry.rail_tiles = entry.rail_tiles.saturating_add(1);
+                entry.add_rail(info.rail_type, rail_pieces(info.tracks));
+                if info.signal != SignalType::None {
+                    entry.signals = entry.signals.saturating_add(if info.signal_one_way { 1 } else { 2 });
+                }
             }
             TileKind::Road => {
+                let pieces = world.map.get_road_bits(index).map_or(0, |bits| bits.count());
                 let entry = counts.entry(company_id).or_default();
-                entry.road_tiles = entry.road_tiles.saturating_add(1);
+                entry.road_pieces = entry.road_pieces.saturating_add(pieces);
             }
             _ => {}
         }

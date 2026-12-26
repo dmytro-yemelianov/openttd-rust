@@ -973,6 +973,7 @@ fn build_bridge_charges_the_same_amount_via_simulator_and_microkernel() {
         construction_cost(ConstructionKind::Bridge {
             length: 4,
             bridge_type: BridgeType::SteelGirder,
+            mode: TransportMode::Rail,
         })
     );
 }
@@ -1049,7 +1050,7 @@ fn build_tunnel_charges_the_same_amount_via_simulator_and_microkernel() {
     );
     assert_eq!(
         sim_cost,
-        construction_cost(ConstructionKind::Tunnel { length: 4 })
+        construction_cost(ConstructionKind::Tunnel { length: 4, mode: TransportMode::Rail })
     );
 }
 
@@ -1252,11 +1253,11 @@ fn build_rail_charges_the_hand_computed_cost_via_microkernel() {
         TileKind::Rail,
         "rail must actually have been built"
     );
-    // COST_RAIL_TILE = 100 (transport-economy/src/tuning.rs).
+    // PRICE_RAIL_PIECE = 100 (transport-economy/src/tuning.rs).
     assert_eq!(
         kernel.world.companies[&company_id].money,
         Money(900),
-        "BuildRail must charge exactly COST_RAIL_TILE (100) via the microkernel path"
+        "BuildRail must charge exactly PRICE_RAIL_PIECE (100) via the microkernel path"
     );
 }
 
@@ -1371,7 +1372,7 @@ fn build_rail_charges_the_same_amount_via_simulator_and_microkernel() {
         sim_cost, api_cost,
         "Simulator and the microkernel driver must charge the same rail cost"
     );
-    assert_eq!(sim_cost, construction_cost(ConstructionKind::RailTile));
+    assert_eq!(sim_cost, construction_cost(ConstructionKind::RailTile { rail_type: RailType::Normal }));
 }
 
 #[test]
@@ -1415,11 +1416,11 @@ fn build_road_charges_the_hand_computed_cost_via_microkernel() {
         TileKind::Road,
         "road must actually have been built"
     );
-    // COST_ROAD_TILE = 50, RoadBits::X has 2 bits set (NW+SE) => 50 * 2 = 100.
+    // PRICE_ROAD_PIECE = 95, RoadBits::X has 2 bits set (NW+SE) => 95 * 2 = 190.
     assert_eq!(
         kernel.world.companies[&company_id].money,
-        Money(900),
-        "BuildRoad must charge exactly COST_ROAD_TILE * bit-count (50 * 2 = 100) via the microkernel path"
+        Money(810),
+        "BuildRoad must charge exactly PRICE_ROAD_PIECE * bit-count (95 * 2 = 190) via the microkernel path"
     );
 }
 
@@ -1577,11 +1578,11 @@ fn build_station_charges_the_hand_computed_cost_via_microkernel() {
     kernel.tick().unwrap();
 
     assert_eq!(kernel.world.stations.len(), 1, "station must actually have been built");
-    // COST_STATION = 1000, 2 tiles => 1000 * 2 = 2000.
+    // A station tile on land is 380 and its track 100, 2 tiles => 480 * 2 = 960.
     assert_eq!(
         kernel.world.companies[&company_id].money,
-        Money(8_000),
-        "BuildStation must charge exactly COST_STATION * tile-count (1000 * 2 = 2000) via the microkernel path"
+        Money(9_040),
+        "BuildStation must charge exactly the price of a tile * tile-count (480 * 2 = 960) via the microkernel path"
     );
 }
 
@@ -2245,7 +2246,7 @@ fn build_signal_charges_the_hand_computed_cost_via_microkernel() {
         CapabilityToken::Company(company_id),
     );
     kernel.tick().unwrap();
-    // COST_RAIL_TILE = 100.
+    // PRICE_RAIL_PIECE = 100.
     assert_eq!(kernel.world.companies[&company_id].money, Money(9_900));
 
     command_queue.submit(
@@ -2269,8 +2270,8 @@ fn build_signal_charges_the_hand_computed_cost_via_microkernel() {
     );
     assert_eq!(
         kernel.world.companies[&company_id].money,
-        Money(9_850),
-        "BuildSignal must charge exactly the hand-computed flat cost (50) via the microkernel path"
+        Money(9_835),
+        "BuildSignal must charge exactly the hand-computed flat cost (65) via the microkernel path"
     );
 }
 
@@ -2412,7 +2413,7 @@ fn build_signal_charges_the_same_amount_via_simulator_and_microkernel() {
         sim_cost, api_cost,
         "Simulator and the microkernel driver must charge the same signal cost"
     );
-    assert_eq!(sim_cost, Money(50));
+    assert_eq!(sim_cost, Money(65));
 }
 
 #[test]
@@ -2453,7 +2454,7 @@ fn attach_wagon_charges_the_hand_computed_cost_via_microkernel() {
         CapabilityToken::Company(company_id),
     );
     kernel.tick().unwrap();
-    // COST_RAIL_TILE = 100.
+    // PRICE_RAIL_PIECE = 100.
     assert_eq!(kernel.world.companies[&company_id].money, Money(99_900));
 
     // `VehicleKind::Ship`, not `Train`: this test is about `AttachWagon`'s
@@ -2782,8 +2783,8 @@ fn build_road_stop_charges_the_hand_computed_cost_via_microkernel() {
     assert_eq!(kernel.world.map.get(tile).unwrap().base.kind, TileKind::Road);
     assert_eq!(
         kernel.world.companies[&company_id].money,
-        Money(9_750),
-        "BuildRoadStop must charge exactly the hand-computed flat cost (250) via the microkernel path"
+        Money(9_800),
+        "BuildRoadStop must charge exactly the hand-computed flat cost (200) via the microkernel path"
     );
 }
 
@@ -2904,7 +2905,7 @@ fn build_road_stop_charges_the_same_amount_via_simulator_and_microkernel() {
         sim_cost, api_cost,
         "Simulator and the microkernel driver must charge the same road stop cost"
     );
-    assert_eq!(sim_cost, Money(250));
+    assert_eq!(sim_cost, Money(200));
 }
 
 /// Regression for Task 7d, Defect 4 (api-path half): identical shape to
@@ -3027,8 +3028,8 @@ fn purchase_aircraft_charges_the_hand_computed_cost_via_microkernel() {
         CapabilityToken::Company(company_id),
     );
     kernel.tick().unwrap();
-    // COST_AIRPORT_SMALL = 15_000.
-    assert_eq!(kernel.world.companies[&company_id].money, Money(45_000));
+    // The small airport costs 7_200.
+    assert_eq!(kernel.world.companies[&company_id].money, Money(52_800));
     let airport_id = *kernel
         .world
         .airports
@@ -3057,7 +3058,7 @@ fn purchase_aircraft_charges_the_hand_computed_cost_via_microkernel() {
     // AircraftDef::default_propeller costs Money(38_281).
     assert_eq!(
         kernel.world.companies[&company_id].money,
-        Money(6_719),
+        Money(14_519),
         "PurchaseAircraft must charge exactly the aircraft's price (38281) via the microkernel path"
     );
 }
@@ -3071,13 +3072,13 @@ fn purchase_aircraft_rejected_when_broke_and_changes_nothing_via_microkernel() {
     kernel.register_driver(driver);
 
     let company_id = CompanyID(1);
-    // Exactly enough for the airport (15_000), nothing left for the aircraft.
+    // Exactly enough for the airport (7_200), nothing left for the aircraft.
     command_queue.submit(
         1,
         company_id,
         Command::CreateCompany {
             name: "Penniless Airline Co".into(),
-            money: Money(15_000),
+            money: Money(7_200),
             color: 0x00FF00,
         },
         CapabilityToken::System,
