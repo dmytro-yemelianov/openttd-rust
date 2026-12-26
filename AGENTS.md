@@ -4,6 +4,11 @@
 - Prefer `codebase-memory-mcp` tools: `search_graph`, `trace_path`, `get_code_snippet`, `query_graph`, `get_architecture`
 - Fallback to `rg` (ripgrep) when graph unavailable/insufficient or searching literals/configs
 
+## Porting from OpenTTD
+- Follow [docs/porting.md](docs/porting.md): the expected values come from the real C++ (`tools/port/oracle/`), not from memory
+- Log every difference that stays in [docs/findings.md](docs/findings.md)
+- Say "matches OpenTTD" only when a test replays a recorded trace
+
 ## Repair Requirements
 - Read the repair plan (specs/003-correctness-and-performance-plan.md) before starting
 - Work on bounded tasks as defined in the plan
