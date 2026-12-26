@@ -5,3 +5,7 @@ road_run	ground_vehicle.hpp	DoUpdateSpeed
 road_run	vehicle_base.h	GetAdvanceSpeed
 rail_run	ground_vehicle.cpp	GroundVehicle::PowerChanged
 ship_run	ship_cmd.cpp	ShipAccelerate
+bridge_prices	tunnelbridge_cmd.cpp	CalcBridgeLenCostFactor
+tunnel_prices	tunnelbridge_cmd.cpp	CmdBuildTunnel
+upkeep	core/math_func.cpp	IntSqrt
+upkeep	economy.cpp	CompaniesGenStatistics

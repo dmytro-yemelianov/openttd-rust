@@ -1,5 +1,13 @@
 # Game: tools/port/oracle/game/main.nut, seed 1
 # commit: 18fc940ebf4a837d8f510050774ec20a2acab63a
+rail_type_0 100
+rail_factor_0 8
+road_factor 16
+airport_upkeep_metropolitan 17500
+airport_upkeep_large 15000
+airport_small 7200
+airport_upkeep_small 4375
+airport_upkeep_heliport 2500
 rail 100
 road 95
 bus_stop 200
@@ -7,4 +15,13 @@ road_depot 500
 rail_station 380
 dock 350
 ship_depot 700
+truck_stop 200
+signal 65
 small_airport 7200
+rail_type_1 150
+rail_factor_1 12
+airport_large 21600
+airport_heliport 600
+rail_type_2 200
+rail_factor_2 16
+airport_metropolitan 21600

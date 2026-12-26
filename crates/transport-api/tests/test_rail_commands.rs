@@ -174,7 +174,7 @@ fn test_simulator_unified_rail_command_economics() {
 
     let tile = TileIndex::new(3, 3);
 
-    // 1. Build Rail (costs 100)
+    // 1. Build Rail (electrified costs 150)
     let res = sim.process_command_unified(&Command::BuildRail {
         company_id,
         tile,
@@ -188,9 +188,9 @@ fn test_simulator_unified_rail_command_economics() {
             track: Track::Y
         })
     );
-    assert_eq!(sim.world.companies.get(&company_id).unwrap().money, Money(400));
+    assert_eq!(sim.world.companies.get(&company_id).unwrap().money, Money(350));
 
-    // 2. Build Signal (costs 50)
+    // 2. Build Signal (costs 65)
     let res = sim.process_command_unified(&Command::BuildSignal {
         company_id,
         tile,
@@ -204,7 +204,7 @@ fn test_simulator_unified_rail_command_economics() {
             signal: SignalType::PathSignal
         })
     );
-    assert_eq!(sim.world.companies.get(&company_id).unwrap().money, Money(350));
+    assert_eq!(sim.world.companies.get(&company_id).unwrap().money, Money(285));
 
     // 3. Remove Rail
     let res = sim.process_command_unified(&Command::RemoveRail {

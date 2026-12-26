@@ -25,6 +25,7 @@ fn station_owned_by(id: StationID, company_id: CompanyID, tile: TileIndex) -> St
 #[test]
 fn stations_cost_money_to_keep_open_even_with_no_vehicles() {
     let mut sim = Simulator::new(MapSize::new(32, 32));
+    sim.world.infrastructure_maintenance = true;
     let company_id = CompanyID(1);
     sim.world.companies.insert(
         company_id,
@@ -56,6 +57,7 @@ fn stations_cost_money_to_keep_open_even_with_no_vehicles() {
 #[test]
 fn an_unowned_station_costs_its_owner_nothing() {
     let mut sim = Simulator::new(MapSize::new(32, 32));
+    sim.world.infrastructure_maintenance = true;
     let company_id = CompanyID(1);
     sim.world.companies.insert(
         company_id,
@@ -75,29 +77,15 @@ fn an_unowned_station_costs_its_owner_nothing() {
     assert_eq!(sim.world.companies[&company_id].money, before);
 }
 
-/// The airport constant (`MAINTENANCE_PER_AIRPORT`) is the priciest, and the
-/// least-tested, of the six: unlike stations and rail/road tiles, no existing
-/// scenario owns one across a period boundary with a money assertion. This
-/// pins the amount exactly, with a hardcoded literal rather than a call back
-/// into `infrastructure_maintenance` -- a test that recomputed the formula
-/// inside itself could not catch a wrong airport count (e.g. double-counting,
-/// or counting every airport regardless of owner) or a wrong ownership
-/// filter, since the bug and the check would share the same arithmetic.
+/// Pins the amount with a literal: a test that recomputed the formula could
+/// not catch a wrong airport count or a wrong ownership filter.
 ///
-/// Scenario: one company, one owned airport, nothing else at all -- no
-/// stations, no vehicles -- ticked across exactly two period boundaries.
-///
-/// `MAINTENANCE_PER_AIRPORT` is currently `30` (see
-/// `transport_economy::tuning`). Hand computation:
-/// ```text
-/// periods elapsed  = 2
-/// airports owned    = 1
-/// cost per period   = 1 * MAINTENANCE_PER_AIRPORT = 1 * 30 = 30
-/// total maintenance = 2 * 30 = 60
-/// ```
+/// One company, one heliport, no stations, no vehicles, two months. Upkeep of
+/// a heliport: 5000 * 4 / 8 = 2500 a month (`tests/oracle/build_prices.tsv`).
 #[test]
 fn an_owned_airport_costs_exactly_its_hand_computed_maintenance_over_two_periods() {
     let mut sim = Simulator::new(MapSize::new(32, 32));
+    sim.world.infrastructure_maintenance = true;
     let company_id = CompanyID(1);
     sim.world.companies.insert(
         company_id,
@@ -128,9 +116,9 @@ fn an_owned_airport_costs_exactly_its_hand_computed_maintenance_over_two_periods
 
     assert_eq!(
         after,
-        Money(before.0 - 60),
-        "one owned airport over two periods must cost exactly Money(60) \
-         (2 periods * MAINTENANCE_PER_AIRPORT(30)): {before:?} -> {after:?}"
+        Money(before.0 - 5_000),
+        "one owned airport over two periods must cost exactly Money(5000) \
+         (2 periods * 2500): {before:?} -> {after:?}"
     );
 }
 
@@ -140,6 +128,7 @@ fn an_owned_airport_costs_exactly_its_hand_computed_maintenance_over_two_periods
 #[test]
 fn an_unowned_airport_costs_its_owner_nothing() {
     let mut sim = Simulator::new(MapSize::new(32, 32));
+    sim.world.infrastructure_maintenance = true;
     let company_id = CompanyID(1);
     sim.world.companies.insert(
         company_id,
@@ -195,6 +184,7 @@ fn both_tick_paths_charge_the_same_total_maintenance_over_identical_spans() {
     let company_id = CompanyID(1);
 
     let mut sim = Simulator::new(MapSize::new(16, 16));
+    sim.world.infrastructure_maintenance = true;
     install_two_owned_stations(&mut sim.world, company_id);
     let sim_before = sim.world.companies[&company_id].money;
     for _ in 0..(TICKS_PER_MONTH * 2) {
@@ -203,6 +193,7 @@ fn both_tick_paths_charge_the_same_total_maintenance_over_identical_spans() {
     let sim_after = sim.world.companies[&company_id].money;
 
     let mut kernel = Microkernel::new(MapSize::new(16, 16));
+    kernel.world.infrastructure_maintenance = true;
     install_two_owned_stations(&mut kernel.world, company_id);
     kernel.register_driver(EconomyDriver::new());
     let kernel_before = kernel.world.companies[&company_id].money;
@@ -222,4 +213,110 @@ fn both_tick_paths_charge_the_same_total_maintenance_over_identical_spans() {
         sim_after < sim_before,
         "sanity check: maintenance must actually have been charged"
     );
+}
+
+/// The amounts are hand-computed from OpenTTD's rule, `price * pieces * (1 + rounded root of all pieces)`, scaled.
+#[test]
+fn upkeep_counts_the_pieces_that_openttd_counts() {
+    use transport_sim::running_costs::periodic_infrastructure_maintenance;
+    use transport_types::unit::Ticks;
+    use transport_types::{BridgeType, RailType, RoadBits, RoadType, SignalType, Track, TransportMode};
+
+    let company_id = CompanyID(1);
+    let bill = |build: &dyn Fn(&mut Simulator)| {
+        let mut sim = Simulator::new(MapSize::new(64, 16));
+        sim.world.infrastructure_maintenance = true;
+        sim.world.companies.insert(company_id, Company::new(company_id, "Pieces".into(), Money(50_000), 0));
+        build(&mut sim);
+        let bills = periodic_infrastructure_maintenance(&sim.world, Ticks(TICKS_PER_MONTH));
+        bills.iter().map(|(_, amount)| amount.0).sum::<i64>()
+    };
+    let rail = |sim: &mut Simulator, x: u16, track| {
+        sim.world.map.build_rail(TileIndex::new(x, 3), track, RailType::Normal, Some(company_id)).unwrap();
+    };
+
+    // 50 pieces: 10 * 8 * 50 * (1 + 7) / 2^11
+    assert_eq!(bill(&|sim| (0..50).for_each(|x| rail(sim, x, Track::X))), 15);
+    // 13 crossings of two tracks count four each, 52 pieces: 10 * 8 * 52 * (1 + 7) / 2^11
+    let crossings = |sim: &mut Simulator| (0..13).for_each(|x| [Track::X, Track::Y].map(|t| rail(sim, x, t)).iter().for_each(drop));
+    assert_eq!(bill(&crossings), 16);
+    // 25 pairs of parallel tracks are just 50 pieces
+    let pairs = |sim: &mut Simulator| (0..25).for_each(|x| [Track::Upper, Track::Lower].map(|t| rail(sim, x, t)).iter().for_each(drop));
+    assert_eq!(bill(&pairs), 15);
+    // 6 signals that show both ways are 12: 10 * 15 * 12 * (1 + 3) / 2^8, and nothing for 6 rails: 10 * 8 * 6 * 3 / 2^11
+    let signals = |one_way: bool| {
+        move |sim: &mut Simulator| {
+            for x in 0..6 {
+                rail(sim, x, Track::X);
+                sim.world.map.build_signal(TileIndex::new(x, 3), SignalType::PathSignal, one_way).unwrap();
+            }
+        }
+    };
+    assert_eq!(bill(&signals(false)), 28);
+    // 6 of them one-way: 10 * 15 * 6 * (1 + 2) / 2^8
+    assert_eq!(bill(&signals(true)), 10);
+    // 40 road tiles are 80 pieces: 10 * 16 * 80 * (1 + 9) / 2^12
+    let roads = |sim: &mut Simulator| {
+        for x in 0..40 {
+            sim.world.map.build_road(TileIndex::new(x, 3), RoadBits::X, RoadType::Standard, Some(company_id)).unwrap();
+        }
+    };
+    assert_eq!(bill(&roads), 31);
+    // A road bridge of 5 tiles counts 5 * 2 * 4 = 40: 10 * 16 * 40 * (1 + 6) / 2^12
+    let bridge = |sim: &mut Simulator| {
+        let result = transport_world::bridge_tunnel::BridgeSpan::new(
+            transport_types::BridgeID(1),
+            company_id,
+            TransportMode::Road,
+            BridgeType::Wooden,
+            TileIndex::new(2, 3),
+            TileIndex::new(6, 3),
+            2,
+        );
+        sim.world.bridges.insert(transport_types::BridgeID(1), result.unwrap());
+    };
+    assert_eq!(bill(&bridge), 10);
+    // A station of 5 tiles: 100 * 5 * (1 + 2) / 2^7
+    let station = |sim: &mut Simulator| {
+        let mut station = station_owned_by(StationID(1), company_id, TileIndex::new(4, 4));
+        station.tiles = (0..5).map(|x| TileIndex::new(x, 9)).collect();
+        sim.world.stations.insert(StationID(1), station);
+    };
+    assert_eq!(bill(&station), 11);
+}
+
+/// Built by command, an airport comes with a station of 12 tiles. OpenTTD bills the airport alone.
+#[test]
+fn the_station_of_an_airport_is_not_billed_twice() {
+    use transport_sim::running_costs::periodic_infrastructure_maintenance;
+    use transport_types::unit::Ticks;
+
+    let mut sim = Simulator::new(MapSize::new(32, 32));
+    sim.world.infrastructure_maintenance = true;
+    let company_id = CompanyID(1);
+    sim.world.companies.insert(company_id, Company::new(company_id, "Air".into(), Money(50_000), 0));
+    let result = sim.process_command(transport_sim::Command::BuildAirport {
+        company_id,
+        top_left: TileIndex::new(4, 4),
+        airport_type: AirportType::SmallAirfield,
+    });
+    assert!(result.is_success(), "{result:?}");
+    assert_eq!(sim.world.companies[&company_id].money, Money(50_000 - 7_200));
+    let bills = periodic_infrastructure_maintenance(&sim.world, Ticks(TICKS_PER_MONTH));
+    assert_eq!(bills, [(company_id, Money(4_375))]);
+}
+
+/// OpenTTD: `economy.infrastructure_maintenance` is off unless the player turns it on.
+#[test]
+fn a_new_game_charges_no_upkeep() {
+    use transport_sim::running_costs::periodic_infrastructure_maintenance;
+    use transport_types::unit::Ticks;
+
+    let mut sim = Simulator::new(MapSize::new(16, 16));
+    let company_id = CompanyID(1);
+    sim.world.companies.insert(company_id, Company::new(company_id, "Free".into(), Money(50_000), 0));
+    let mut station = station_owned_by(StationID(1), company_id, TileIndex::new(4, 4));
+    station.tiles = (0..5).map(|x| TileIndex::new(x, 9)).collect();
+    sim.world.stations.insert(StationID(1), station);
+    assert_eq!(periodic_infrastructure_maintenance(&sim.world, Ticks(TICKS_PER_MONTH)), []);
 }

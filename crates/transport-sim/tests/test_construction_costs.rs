@@ -81,6 +81,7 @@ fn building_a_bridge_debits_its_construction_cost() {
     let expected = construction_cost(ConstructionKind::Bridge {
         length: 4,
         bridge_type: BridgeType::SteelGirder,
+        mode: TransportMode::Rail,
     });
     assert_eq!(
         sim.world.companies[&company_id].money,
@@ -140,7 +141,7 @@ fn building_a_tunnel_debits_its_construction_cost() {
 
     // The bore covers 4 tiles (11, 12, 13, 14 inclusive) -- the same
     // `all_tiles().len()` the handler charges for.
-    let expected = construction_cost(ConstructionKind::Tunnel { length: 4 });
+    let expected = construction_cost(ConstructionKind::Tunnel { length: 4, mode: TransportMode::Rail });
     assert_eq!(
         sim.world.companies[&company_id].money,
         before.saturating_sub(expected)
@@ -214,4 +215,23 @@ fn a_broke_company_cannot_build_an_airport_and_nothing_changes() {
     assert_eq!(sim.world.companies[&company_id].money, Money(1));
     assert_eq!(sim.world.airports.len(), airports_before);
     assert!(sim.world.tile_to_airport.is_empty());
+}
+
+/// OpenTTD: 350 for a dock, 380 for a tile of a rail station and 100 for its track.
+#[test]
+fn a_station_tile_costs_a_dock_on_water_and_a_platform_on_land() {
+    let (mut sim, company_id) = sim_with_company(Money(10_000));
+    sim.world.map.get_mut(TileIndex::new(3, 3)).unwrap().base.kind = TileKind::Water;
+    let mut station = |x| {
+        let before = sim.world.companies[&company_id].money;
+        let result = sim.process_command(Command::BuildStation {
+            company_id,
+            name: "Pier".into(),
+            tiles: vec![TileIndex::new(x, 3)],
+        });
+        assert!(matches!(result, CommandResult::Success(_)), "{result:?}");
+        before.0 - sim.world.companies[&company_id].money.0
+    };
+    assert_eq!(station(3), 350);
+    assert_eq!(station(8), 480);
 }

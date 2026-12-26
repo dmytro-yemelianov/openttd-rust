@@ -22,8 +22,8 @@ mkdir -p "$tmp/ai/recorder" "$tmp/baseset" "$tmp/traces"
 cp tools/port/oracle/game/*.nut "$tmp/ai/recorder/"
 cp tools/port/oracle/game/openttd.cfg "$tmp/"
 cp "$gfx" "$tmp/baseset/"
-# The drives start in 1950; the later years only list the engines that are sold then.
-for run in 1950:7000 1975:400 2000:400; do
+# The drives start in 1950; the later years only list what is sold then.
+for run in 1950:12000 1975:400 2000:400; do
   (cd "$tmp" && "$src/build/openttd" -X -x -c "$tmp/openttd.cfg" -t "${run%:*}" -g -G 1 -snull -mnull -vnull:ticks="${run#*:}" -d script=4) \
     >>"$tmp/log" 2>&1 </dev/null
 done
@@ -35,7 +35,7 @@ traces = {}
 for line in open(f"{tmp}/log", errors="replace"):
     if m := re.search(r"\[I\] (\w+)\|(.*)$", line.rstrip("\n")):
         rows = traces.setdefault(m[1], [])
-        if m[1] in ("engine_prices", "build_prices") and m[2] in rows:
+        if m[1] in ("engine_prices", "build_prices", "bridge_prices") and m[2] in rows:
             continue
         rows.append(m[2])
 if "error" in traces or len(traces.get("done", [])) != 3:

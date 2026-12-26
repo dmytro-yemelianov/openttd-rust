@@ -255,6 +255,10 @@ pub struct World {
     pub tile_to_airport: HashMap<TileIndex, transport_types::AirportID>,
     #[serde(default)]
     pub next_cargo_packet_id: transport_types::CargoPacketID,
+    /// Whether companies pay monthly for track, roads, stations and airports.
+    /// Off by default, as `economy.infrastructure_maintenance` in OpenTTD.
+    #[serde(default)]
+    pub infrastructure_maintenance: bool,
     // TODO: more fields (economy, climate, etc.)
 }
 
@@ -384,6 +388,7 @@ impl World {
             aircraft: BTreeMap::new(),
             tile_to_airport: HashMap::new(),
             next_cargo_packet_id: transport_types::CargoPacketID(0),
+            infrastructure_maintenance: false,
         }
     }
 
@@ -2421,7 +2426,7 @@ mod tests {
         let mut sim = Simulator::new(MapSize::new(10, 10));
         let company_res = sim.process_command(Command::CreateCompany {
             name: "Broke Shipping".to_string(),
-            money: Money(500), // only $500 available
+            money: Money(400), // only $400 available
             color: 0x00FF00,
         });
         let company_id = match company_res {
@@ -2429,7 +2434,7 @@ mod tests {
             _ => panic!("Expected company created"),
         };
 
-        // Station costs $1000 per tile -> must fail with InsufficientFunds
+        // Station costs $480 per tile -> must fail with InsufficientFunds
         let res = sim.process_command(Command::BuildStation {
             company_id,
             name: "Expensive Dock".to_string(),
@@ -2438,14 +2443,14 @@ mod tests {
         assert_eq!(
             res,
             CommandResult::Failure(CommandFailure::InsufficientFunds {
-                required: Money(1000),
-                available: Money(500),
+                required: Money(480),
+                available: Money(400),
             })
         );
         assert_eq!(sim.world.stations.len(), 0);
         assert_eq!(
             sim.world.companies.get(&company_id).unwrap().money,
-            Money(500)
+            Money(400)
         );
     }
 
