@@ -630,7 +630,6 @@ impl World {
                     vehicle_position,
                     self.tick,
                     &self.stations,
-                    &self.cargo_types,
                 );
                 if let Some(company) = self.companies.get_mut(&company_id) {
                     company.money = company.money.saturating_add(revenue);

@@ -1635,7 +1635,6 @@ impl Simulator {
                     pos,
                     self.world.tick,
                     &self.world.stations,
-                    &self.world.cargo_types,
                 );
                 if let Some(company) = self.world.companies.get_mut(&company_id) {
                     company.money = company.money.saturating_add(revenue);
@@ -2354,11 +2353,7 @@ mod tests {
             30,
             4,
             4,
-            transport_economy::CargoPaymentParams {
-                payment_factor: 0,
-                payment_factor_percentage: 0,
-                penalty_factor: 0,
-            },
+            transport_economy::CargoPaymentParams::of(CargoType(1)).unwrap(),
         );
         let final_balance = sim.world.companies.get(&company_id).unwrap().money;
         assert_eq!(final_balance.0, balance_after_ship.0 + expected_revenue.0);

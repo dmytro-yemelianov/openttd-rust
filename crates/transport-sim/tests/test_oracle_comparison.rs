@@ -1,3 +1,6 @@
+//! Regression fixture and divergence detector. `oracle_ship_voyage.json` was written by our own Rust, so it pins our
+//! behaviour and says nothing about OpenTTD (docs/findings.md, T1). Values from the real C++ are in `tests/oracle/`.
+
 use std::fs;
 use transport_sim::drivers::{LogisticsDriver, MovementDriver};
 use transport_sim::kernel::Microkernel;
@@ -54,14 +57,14 @@ fn setup_standard_ship_voyage() -> (Microkernel, CompanyID, VehicleID, StationID
         tile_a,
         orders_id,
     );
-    ship.cargo.push((CargoType(1), CargoAmount(40))); // 40 units of Grain
+    ship.cargo.push((CargoType(1), CargoAmount(40))); // without packets, so its delivery pays nothing
     kernel.world.vehicles.insert(ship_id, ship);
 
     (kernel, company_id, ship_id, dock_a, dock_b)
 }
 
 #[test]
-fn test_oracle_parity_with_golden_reference() {
+fn ship_voyage_matches_the_regression_fixture() {
     let (mut kernel, _, _ship_id, _, _) = setup_standard_ship_voyage();
 
     kernel.register_driver(MovementDriver::new());
@@ -77,7 +80,6 @@ fn test_oracle_parity_with_golden_reference() {
         recorded_frames.push(project_state_slice(&kernel.world));
     }
 
-    // Load golden reference trace fixture
     let fixture_path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/fixtures/oracle_ship_voyage.json"
@@ -91,7 +93,7 @@ fn test_oracle_parity_with_golden_reference() {
 
     assert!(
         report.is_equivalent(),
-        "Simulation trace diverged from Oracle golden reference! Divergence: {:?}",
+        "Simulation trace diverged from the regression fixture: {:?}",
         report.first_divergence
     );
     assert_eq!(report.matched_ticks, 6);
@@ -143,7 +145,6 @@ fn test_oracle_projection_ignores_non_compatible_peep_extensions() {
         recorded_frames.push(project_state_slice(&kernel.world));
     }
 
-    // Load golden reference
     let fixture_path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/fixtures/oracle_ship_voyage.json"

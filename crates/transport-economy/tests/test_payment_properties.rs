@@ -3,10 +3,9 @@ use transport_economy::{delivery_revenue, CargoPaymentParams};
 use transport_types::unit::Money;
 
 fn any_params() -> impl Strategy<Value = CargoPaymentParams> {
-    (any::<u16>(), any::<u8>(), any::<u8>()).prop_map(|(f, p, pen)| CargoPaymentParams {
-        payment_factor: f,
-        payment_factor_percentage: p,
-        penalty_factor: pen,
+    (any::<u16>(), any::<[u8; 2]>()).prop_map(|(initial_payment, transit_periods)| CargoPaymentParams {
+        initial_payment,
+        transit_periods,
     })
 }
 
@@ -50,12 +49,15 @@ proptest! {
     }
 
     #[test]
-    fn any_nonzero_delivery_pays_something(
-        count in 1u32..100_000,
+    fn revenue_is_non_decreasing_in_distance(
+        count in 0u32..100_000,
         distance in 0u32..5_000,
+        extra in 0u32..5_000,
         transit in 0u32..1_000_000,
         cargo in any_params(),
     ) {
-        prop_assert!(delivery_revenue(count, distance, transit, cargo) > Money::ZERO);
+        let near = delivery_revenue(count, distance, transit, cargo);
+        let far = delivery_revenue(count, distance + extra, transit, cargo);
+        prop_assert!(far >= near);
     }
 }

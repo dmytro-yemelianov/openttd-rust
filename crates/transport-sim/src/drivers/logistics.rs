@@ -102,7 +102,6 @@ impl SubsystemDriver for LogisticsDriver {
                     pos,
                     ctx.tick,
                     &ctx.world.stations,
-                    &ctx.world.cargo_types,
                 );
                 ctx.stage_intent(
                     CapabilityToken::Company(company_id),

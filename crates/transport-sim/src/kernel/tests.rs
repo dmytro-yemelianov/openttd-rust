@@ -366,22 +366,11 @@ fn kernel_transfer_cargo_keeps_packets_in_step_with_cargo() {
 #[test]
 fn kernel_transfer_cargo_unload_pays_the_expected_revenue_and_matches_the_logistics_path() {
     // 25 units of CargoType(0), loaded at a station 7 tiles from the
-    // delivery tile, delivered 7 ticks after loading. CargoType(0) is
-    // unregistered in both scenarios below, so `delivery_revenue` resolves
-    // its payment fields to the tuning defaults: payment_factor 150,
-    // payment_factor_percentage 100, penalty_factor 0.
-    //
-    // Hand-computed expected revenue, following delivery_revenue's exact
-    // order of operations (count * distance * factor * percentage /
-    // PERCENT_BASE * decay / PERMILLE_BASE / REVENUE_SCALE_DIVISOR), with
-    // transit_ticks = 7 falling in the "< 50 ticks" decay bucket (1300
-    // permille):
-    //   25 * 7               = 175
-    //   175 * 150             = 26250
-    //   26250 * 100 / 100     = 26250     (percentage, no-op)
-    //   26250 * 1300 / 1000   = 34125     (decay)
-    //   34125 / 1000          = 34        (REVENUE_SCALE_DIVISOR; truncates)
-    const EXPECTED_REVENUE: i64 = 34;
+    // delivery tile, delivered 7 ticks after loading. Hand-computed, following
+    // OpenTTD's GetTransportedGoodsIncome for passengers (price 3185, full time
+    // factor 255 because no transit period has passed):
+    //   25 * 7 * 255 * 3185 / 2^21 = 67 (truncates)
+    const EXPECTED_REVENUE: i64 = 67;
 
     let source = StationID(1);
     let source_tile = TileIndex::new(2, 2);
@@ -464,7 +453,7 @@ fn kernel_transfer_cargo_unload_pays_the_expected_revenue_and_matches_the_logist
 
     assert_eq!(
         revenue_a, EXPECTED_REVENUE,
-        "Kernel TransferCargo unload must pay exactly delivery_revenue(25, 7, 7, defaults) \
+        "Kernel TransferCargo unload must pay exactly delivery_revenue(25, 7, 7, passengers) \
          = {EXPECTED_REVENUE}, got {revenue_a}"
     );
 

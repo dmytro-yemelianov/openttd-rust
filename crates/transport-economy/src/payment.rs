@@ -1,149 +1,109 @@
-//! Delivery revenue.
+//! Delivery revenue, ported from OpenTTD.
 
 use crate::tuning;
 use serde::{Deserialize, Serialize};
 use transport_types::unit::Money;
+use transport_types::CargoType;
 
-/// The payment-relevant fields of a cargo definition.
-///
-/// Mirrors `transport_world::definitions::Cargo`, but as a plain value so this
-/// crate does not depend on `transport-world`.
+/// What a cargo pays, before inflation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CargoPaymentParams {
-    pub payment_factor: u16,
-    pub payment_factor_percentage: u8,
-    pub penalty_factor: u8,
+    /// `CargoSpec::initial_payment`.
+    pub initial_payment: u16,
+    /// `CargoSpec::transit_periods`: the periods without a loss, then those until the loss doubles.
+    pub transit_periods: [u8; 2],
 }
 
 impl CargoPaymentParams {
-    /// Resolve unset (zero) fields to their tuning defaults.
-    ///
-    /// `Cargo::new` leaves all three at 0, so every cargo definition in the
-    /// project is currently unset; treating 0 as "use the default" keeps
-    /// existing scenarios earning money.
-    fn resolved(self) -> (i64, i64, i64) {
-        let factor = if self.payment_factor == 0 {
-            tuning::DEFAULT_PAYMENT_FACTOR
-        } else {
-            self.payment_factor
-        } as i64;
-        let percentage = if self.payment_factor_percentage == 0 {
-            tuning::DEFAULT_PAYMENT_PERCENTAGE
-        } else {
-            self.payment_factor_percentage
-        } as i64;
-        let penalty = (self.penalty_factor as i64).min(tuning::MAX_PENALTY_PERCENT);
-        (factor, percentage, penalty)
+    /// The price of a cargo of the temperate climate (`_default_cargo` in OpenTTD's `table/cargo_const.h`).
+    /// `None` for a cargo that does not exist there.
+    pub fn of(cargo: CargoType) -> Option<Self> {
+        let (initial_payment, transit_periods) = match cargo {
+            CargoType::PASSENGERS => (3185, [0, 24]),
+            CargoType::COAL => (5916, [7, 255]),
+            CargoType::MAIL => (4550, [20, 90]),
+            CargoType::OIL => (4437, [25, 255]),
+            CargoType::GOODS => (6144, [5, 28]),
+            CargoType::GRAIN => (4778, [4, 40]),
+            CargoType::WOOD => (5005, [15, 255]),
+            CargoType::IRON_ORE => (5120, [9, 255]),
+            CargoType::STEEL => (5688, [7, 255]),
+            _ => return None,
+        };
+        Some(Self { initial_payment, transit_periods })
     }
 }
 
-/// Permille of the base payment retained after `transit_ticks` in transit,
-/// before the cargo's own penalty factor is applied.
-fn transit_decay_permille(transit_ticks: u32) -> i64 {
-    for (upper_bound, permille) in tuning::TRANSIT_DECAY_TABLE {
-        if transit_ticks < upper_bound {
-            return permille;
-        }
+/// Share of the payment that is left after `periods` in transit, in 1/16 of OpenTTD's time factor
+/// (at most 255 * 16). Constant at first, then falling by 1 and by 2 per period, then as 1/x.
+fn time_factor(periods: u32, transit_periods: [u8; 2]) -> i64 {
+    const MIN: i64 = 31;
+    const MAX: i64 = 255;
+    const FRAC: i64 = 16;
+    let [first, second] = transit_periods.map(i64::from);
+    let over_first = (i64::from(periods) - first).max(0);
+    let over_second = (over_first - second).max(0);
+    let over_max = if second > MAX - MIN {
+        over_first - (MAX - MIN)
+    } else {
+        2 * over_first - second - (MAX - MIN)
+    };
+    if over_max > 0 {
+        (2 * MIN * FRAC * FRAC / (over_max + 2 * FRAC)).max(1)
+    } else {
+        (MAX - over_first - over_second).max(MIN) * FRAC
     }
-    // The table's last bound is u32::MAX, so this is unreachable in practice.
-    tuning::TRANSIT_DECAY_TABLE[tuning::TRANSIT_DECAY_TABLE.len() - 1].1
 }
 
-/// Revenue for delivering `count` units that travelled `distance` tiles in
-/// `transit_ticks` ticks.
+/// Income for `pieces` units carried over `distance` tiles in `periods` transit periods.
+/// C++: economy.cpp GetTransportedGoodsIncome
 ///
-/// Non-decreasing in `count` and `distance`; non-increasing in
-/// `transit_ticks`; never negative; pays at least
-/// [`tuning::MIN_DELIVERY_REVENUE`] for any non-zero count.
-pub fn delivery_revenue(
-    count: u32,
-    distance: u32,
-    transit_ticks: u32,
-    cargo: CargoPaymentParams,
-) -> Money {
-    if count == 0 {
-        return Money::ZERO;
-    }
+/// Two deliberate differences: huge products saturate where OpenTTD wraps at 32 bits, and there is no NewGRF callback.
+pub fn transported_goods_income(pieces: u32, distance: u32, periods: u32, cargo: CargoPaymentParams) -> Money {
+    let product = i64::from(distance)
+        .saturating_mul(time_factor(periods, cargo.transit_periods))
+        .saturating_mul(i64::from(pieces))
+        .saturating_mul(i64::from(cargo.initial_payment));
+    Money(product >> 25)
+}
 
-    let (factor, percentage, penalty) = cargo.resolved();
-    let distance = (distance as i64).max(1);
-    let decay = transit_decay_permille(transit_ticks)
-        .saturating_mul(tuning::PERCENT_BASE - penalty)
-        .saturating_div(tuning::PERCENT_BASE);
-
-    let raw = (count as i64)
-        .saturating_mul(distance)
-        .saturating_mul(factor)
-        .saturating_mul(percentage)
-        .saturating_div(tuning::PERCENT_BASE)
-        .saturating_mul(decay)
-        .saturating_div(tuning::PERMILLE_BASE)
-        .saturating_div(tuning::REVENUE_SCALE_DIVISOR);
-
-    Money(raw.max(tuning::MIN_DELIVERY_REVENUE))
+/// Revenue for delivering `count` units that travelled `distance` tiles in `transit_ticks` ticks.
+///
+/// Non-decreasing in `count` and `distance`, non-increasing in `transit_ticks`, never negative. A small delivery
+/// over a short distance can pay nothing, as in OpenTTD.
+pub fn delivery_revenue(count: u32, distance: u32, transit_ticks: u32, cargo: CargoPaymentParams) -> Money {
+    transported_goods_income(count, distance, transit_ticks / tuning::CARGO_AGING_TICKS, cargo)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use transport_types::unit::Money;
 
-    fn params() -> CargoPaymentParams {
-        CargoPaymentParams {
-            payment_factor: 150,
-            payment_factor_percentage: 100,
-            penalty_factor: 0,
-        }
+    fn coal() -> CargoPaymentParams {
+        CargoPaymentParams::of(CargoType::COAL).unwrap()
     }
 
     #[test]
     fn zero_count_pays_nothing() {
-        assert_eq!(delivery_revenue(0, 40, 60, params()), Money::ZERO);
+        assert_eq!(delivery_revenue(0, 40, 60, coal()), Money::ZERO);
     }
 
     #[test]
-    fn faster_delivery_pays_more_than_slower() {
-        let fast = delivery_revenue(30, 40, 40, params());
-        let slow = delivery_revenue(30, 40, 400, params());
-        assert!(fast > slow, "fast {fast:?} should beat slow {slow:?}");
+    fn a_transit_period_is_185_ticks() {
+        // Coal loses nothing for 7 periods.
+        let ticks = 8 * tuning::CARGO_AGING_TICKS;
+        let fresh = delivery_revenue(100, 100, 0, coal());
+        assert_eq!(delivery_revenue(100, 100, ticks - 1, coal()), fresh);
+        assert!(delivery_revenue(100, 100, ticks, coal()) < fresh);
     }
 
     #[test]
     fn longer_distance_pays_more() {
-        let near = delivery_revenue(30, 10, 60, params());
-        let far = delivery_revenue(30, 100, 60, params());
-        assert!(far > near, "far {far:?} should beat near {near:?}");
+        assert!(delivery_revenue(30, 100, 60, coal()) > delivery_revenue(30, 10, 60, coal()));
     }
 
     #[test]
-    fn zero_cargo_factors_fall_back_to_defaults() {
-        let unset = CargoPaymentParams {
-            payment_factor: 0,
-            payment_factor_percentage: 0,
-            penalty_factor: 0,
-        };
-        // A cargo definition straight out of `Cargo::new` leaves these at 0.
-        // It must still pay, otherwise every existing scenario earns nothing.
-        assert!(delivery_revenue(30, 40, 60, unset) > Money::ZERO);
-    }
-
-    #[test]
-    fn one_unit_always_pays_at_least_one() {
-        let stingy = CargoPaymentParams {
-            payment_factor: 1,
-            payment_factor_percentage: 1,
-            penalty_factor: 50,
-        };
-        assert!(delivery_revenue(1, 1, 100_000, stingy) >= Money(1));
-    }
-
-    #[test]
-    fn penalty_factor_reduces_but_never_eliminates_payment() {
-        let mild = CargoPaymentParams { penalty_factor: 0, ..params() };
-        let harsh = CargoPaymentParams { penalty_factor: 200, ..params() };
-        let mild_pay = delivery_revenue(50, 40, 400, mild);
-        let harsh_pay = delivery_revenue(50, 40, 400, harsh);
-        assert!(harsh_pay < mild_pay);
-        assert!(harsh_pay > Money::ZERO);
+    fn a_cargo_that_does_not_exist_has_no_price() {
+        assert_eq!(CargoPaymentParams::of(CargoType(200)), None);
     }
 }
