@@ -23,7 +23,8 @@ pub enum ReadResult<T> {
 pub struct EventRingBuffer<T> {
     capacity: usize,
     head: AtomicU64,
-    slots: Vec<RwLock<Option<Arc<T>>>>,
+    /// Each item with its sequence number: a slot whose number is not the one wanted holds another event.
+    slots: Vec<RwLock<Option<(u64, Arc<T>)>>>,
 }
 
 impl<T> EventRingBuffer<T> {
@@ -56,15 +57,7 @@ impl<T> EventRingBuffer<T> {
     /// Stores the item as an `Arc<T>` in the current head slot and increments
     /// the monotonic sequence counter. Overwrites oldest slot when capacity is exceeded.
     pub fn push(&self, item: T) -> u64 {
-        let seq = self.head.fetch_add(1, Ordering::SeqCst);
-        let slot_idx = (seq as usize) % self.capacity;
-
-        let mut slot = self.slots[slot_idx]
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        *slot = Some(Arc::new(item));
-
-        seq
+        self.push_arc(Arc::new(item))
     }
 
     /// Publish an already wrapped `Arc<T>` directly to avoid re-allocations.
@@ -75,7 +68,10 @@ impl<T> EventRingBuffer<T> {
         let mut slot = self.slots[slot_idx]
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        *slot = Some(item);
+        // A producer that was overtaken by a whole lap must not hide the newer event.
+        if slot.as_ref().is_none_or(|(held, _)| *held < seq) {
+            *slot = Some((seq, item));
+        }
 
         seq
     }
@@ -111,45 +107,36 @@ impl<T> RingConsumer<T> {
     }
 
     /// Attempt to read the next item from the ring buffer.
+    ///
+    /// A producer takes its number before it writes the slot. Until it has written, the
+    /// answer is `Empty` and the cursor stays, so the event is read by a later call.
     pub fn pop(&mut self) -> ReadResult<T> {
-        let head = self.buffer.head();
-        let cap = self.buffer.capacity as u64;
-
-        if self.tail >= head {
-            return ReadResult::Empty;
-        }
-
-        // Check if consumer fell behind the retained window
-        if head - self.tail > cap {
-            let dropped = (head - self.tail) - cap;
-            self.tail = head - cap;
-
-            let slot_idx = (self.tail as usize) % self.buffer.capacity;
-            let item_opt = {
-                let slot = self.buffer.slots[slot_idx]
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner());
-                slot.as_ref().map(Arc::clone)
-            };
-
-            self.tail += 1;
-            match item_opt {
-                Some(item) => ReadResult::Lagged { dropped, item },
-                None => ReadResult::Empty,
+        loop {
+            let head = self.buffer.head();
+            if self.tail >= head {
+                return ReadResult::Empty;
             }
-        } else {
-            let slot_idx = (self.tail as usize) % self.buffer.capacity;
-            let item_opt = {
-                let slot = self.buffer.slots[slot_idx]
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner());
-                slot.as_ref().map(Arc::clone)
-            };
 
-            self.tail += 1;
-            match item_opt {
-                Some(item) => ReadResult::Ok(item),
-                None => ReadResult::Empty,
+            // The oldest event still retained, if the consumer fell behind the window
+            let wanted = self.tail.max(head.saturating_sub(self.buffer.capacity as u64));
+            let held = self.buffer.slots[(wanted as usize) % self.buffer.capacity]
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+
+            match held {
+                Some((seq, item)) if seq == wanted => {
+                    let dropped = wanted - self.tail;
+                    self.tail = wanted + 1;
+                    return if dropped > 0 {
+                        ReadResult::Lagged { dropped, item }
+                    } else {
+                        ReadResult::Ok(item)
+                    };
+                }
+                // Overwritten since `head` was read: look again from the new head
+                Some((seq, _)) if seq > wanted => continue,
+                _ => return ReadResult::Empty,
             }
         }
     }
@@ -171,5 +158,29 @@ impl<T> RingConsumer<T> {
         }
 
         (items, total_dropped)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A producer takes its number first and writes the slot after that.
+    #[test]
+    fn an_event_that_is_still_being_written_is_neither_skipped_nor_read_as_the_old_one() {
+        let ring = Arc::new(EventRingBuffer::<u32>::new(1));
+        let mut consumer = ring.consumer();
+
+        ring.head.fetch_add(1, Ordering::SeqCst);
+        assert!(matches!(consumer.pop(), ReadResult::Empty));
+        assert_eq!(consumer.tail(), 0, "the event must stay readable");
+
+        let ring = Arc::new(EventRingBuffer::<u32>::new(1));
+        let mut consumer = ring.consumer();
+        ring.push(7);
+        assert!(matches!(consumer.pop(), ReadResult::Ok(item) if *item == 7));
+        ring.head.fetch_add(1, Ordering::SeqCst);
+        assert!(matches!(consumer.pop(), ReadResult::Empty), "the slot still holds the event before");
+        assert_eq!(consumer.tail(), 1);
     }
 }
