@@ -22,7 +22,7 @@ use transport_types::unit::{Money, Ticks};
 use transport_types::{CompanyID, RailType, SignalType, StationID, TrackBits, TransportMode, VehicleID};
 use transport_world::Vehicle;
 
-/// Age of a vehicle built at `built_at`, in whole economy periods, as of
+/// Age of a vehicle built at `built_at`, in whole days, as of
 /// `tick`.
 ///
 /// The single source of truth for this derivation: both
@@ -37,11 +37,11 @@ use transport_world::Vehicle;
 /// callers between `Simulator::tick()` calls, i.e. the same "advanced tick"
 /// convention `Simulator::tick()`'s own periodic charges use) sees the tick
 /// counter AFTER the equivalent number of ticks have elapsed. Left
-/// unconverted, a vehicle sold in the tick that crosses a period boundary
+/// unconverted, a vehicle sold in the tick on which it loses value
 /// prices one fewer depreciation step on the API path than on the Simulator
 /// path for the identical wall-clock moment.
-pub fn age_periods(tick: Ticks, built_at: Ticks) -> u32 {
-    tick.0.saturating_sub(built_at.0) / tuning::TICKS_PER_PERIOD
+pub fn age_days(tick: Ticks, built_at: Ticks) -> u32 {
+    tick.0.saturating_sub(built_at.0) / tuning::TICKS_PER_DAY
 }
 
 /// Purchase-price basis for `vehicle`, used by `SellVehicle` on BOTH dispatch

@@ -73,11 +73,8 @@ fn selling_a_new_vehicle_returns_the_resale_value_and_removes_it() {
         other => panic!("expected a purchase, got {other:?}"),
     };
 
-    // Sold immediately after purchase, so age_periods == 0: no ticks have
-    // elapsed, so depreciated_value(20_000, 0) == 20_000 (book value equals
-    // purchase price at age zero). resale_value is the dealer's cut applied
-    // to book value: 20_000 * RESALE_PERMILLE(800) / 1000 = 16_000.
-    let expected_proceeds = Money(16_000);
+    // Sold immediately after purchase: nothing is lost yet.
+    let expected_proceeds = Money(20_000);
 
     let after_purchase = sim.world.companies[&company_id].money;
     let result = sim.process_command(Command::SellVehicle {
@@ -109,7 +106,7 @@ fn selling_a_new_vehicle_returns_the_resale_value_and_removes_it() {
 /// this fix, `Command::SellVehicle`'s handler priced resale by looking up
 /// `world.engines.get(&vehicle.engine_id)` for every kind; that lookup always
 /// MISSED for an aircraft, `unwrap_or(Money::ZERO)` kicked in, and
-/// `resale_value(0, _)` is `Money(0)` -- a company that paid `Money(38_281)`
+/// a vehicle worth nothing sells for `Money(0)` -- a company that paid `Money(38_281)`
 /// for this aircraft recovered nothing at all when selling it. This test
 /// would have caught that: it pins a NONZERO, hand-computed resale value,
 /// not merely "the sale succeeded" (the pre-existing
@@ -147,10 +144,8 @@ fn selling_an_aircraft_returns_a_nonzero_hand_computed_resale_value() {
     };
 
     // `AircraftDef::default_propeller`: cost `Money(38_281)`. Sold
-    // immediately after purchase, so age_periods == 0:
-    // depreciated_value(38_281, 0) == 38_281 (no decay yet), and
-    // resale_value = 38_281 * RESALE_PERMILLE(800) / 1000 == 30_624.
-    let expected_proceeds = Money(30_624);
+    // immediately after purchase: nothing is lost yet.
+    let expected_proceeds = Money(38_281);
     let before_sale = sim.world.companies[&company_id].money;
 
     let result = sim.process_command(Command::SellVehicle {
@@ -305,6 +300,45 @@ fn an_aircraft_never_sells_for_more_than_it_cost() {
         let paid = before.0 - sim.world.companies[&company_id].money.0;
         assert_eq!(paid, price, "{aircraft_type:?}");
         sim.process_command(Command::SellVehicle { company_id, vehicle_id });
-        assert!(sim.world.companies[&company_id].money < before, "{aircraft_type:?} sold at a profit");
+        assert!(sim.world.companies[&company_id].money <= before, "{aircraft_type:?} sold at a profit");
+    }
+}
+
+/// Rows of `tests/oracle/vehicle_value.tsv`: age in days, price, value. OpenTTD pays the value when it sells a vehicle.
+#[test]
+fn a_vehicle_sells_for_its_value_in_openttd() {
+    use transport_types::enum_::VehicleKind;
+    use transport_types::unit::Ticks;
+    use transport_types::{EngineID, TileIndex};
+
+    let path = format!("{}/../../tests/oracle/vehicle_value.tsv", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(path).unwrap();
+    let rows: Vec<Vec<i64>> =
+        text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split(' ').map(|n| n.parse().unwrap()).collect()).collect();
+    assert!(rows.len() > 10);
+    for row in rows {
+        let mut sim = Simulator::new(MapSize::new(16, 16));
+        let company_id = CompanyID(1);
+        sim.world.companies.insert(company_id, Company::new(company_id, "Dealer".into(), Money(100_000), 0));
+        let CommandResult::Success(transport_sim::CommandSuccess::OrderListCreated(order_list_id)) = sim.process_command(Command::CreateOrderList {}) else {
+            panic!()
+        };
+        let CommandResult::Success(transport_sim::CommandSuccess::VehiclePurchased(vehicle_id)) = sim.process_command(Command::PurchaseVehicle {
+            company_id,
+            engine_id: EngineID(101),
+            kind: VehicleKind::RoadVehicle,
+            position: TileIndex::new(4, 4),
+            order_list_id,
+        }) else {
+            panic!()
+        };
+        sim.world.vehicles.get_mut(&vehicle_id).unwrap().purchase_price = Money(row[1]);
+        sim.world.tick = Ticks(row[0] as u32 * 74);
+        let CommandResult::Success(transport_sim::CommandSuccess::VehicleSold { proceeds, .. }) =
+            sim.process_command(Command::SellVehicle { company_id, vehicle_id })
+        else {
+            panic!()
+        };
+        assert_eq!(proceeds.0, row[2], "{} days old, bought for {}", row[0], row[1]);
     }
 }

@@ -3,7 +3,7 @@
 use crate::World;
 use transport_types::enum_::VehicleKind;
 use transport_types::{CargoType, VehicleID};
-use transport_world::motion::{Drive, GroundDrive, Motion};
+use transport_world::motion::{AirLimit, Drive, GroundDrive, Motion, STEPS_PER_TILE};
 use transport_world::road::RoadVehicleDef;
 use transport_world::train::TrainEngineDef;
 use transport_world::Vehicle;
@@ -62,6 +62,18 @@ impl World {
         reached
     }
 
+    /// Fly or taxi for one tick. Returns the steps made and whether the aircraft reaches the next tile.
+    pub(crate) fn fly_aircraft(&mut self, vehicle_id: VehicleID, limit: AirLimit) -> (u8, bool) {
+        let (Some(consist), Some(vehicle)) = (self.aircraft.get_mut(&vehicle_id), self.vehicles.get_mut(&vehicle_id)) else {
+            return (0, false);
+        };
+        let drive = Drive::Air { max_speed: consist.def.max_speed_kmh, acceleration: consist.def.acceleration, limit };
+        let before = vehicle.motion.step;
+        let tiles = vehicle.motion.advance(&drive);
+        consist.speed_kmh = vehicle.motion.speed;
+        (tiles * STEPS_PER_TILE + vehicle.motion.step - before, tiles > 0)
+    }
+
     /// Stop a vehicle where it is: it has arrived.
     pub fn stop_vehicle(&mut self, vehicle_id: VehicleID) {
         if let Some(vehicle) = self.vehicles.get_mut(&vehicle_id) {
@@ -75,6 +87,9 @@ impl World {
             consist.speed_kmh = speed;
         }
         if let Some(consist) = self.road_vehicles.get_mut(&vehicle_id) {
+            consist.speed_kmh = speed;
+        }
+        if let Some(consist) = self.aircraft.get_mut(&vehicle_id) {
             consist.speed_kmh = speed;
         }
     }

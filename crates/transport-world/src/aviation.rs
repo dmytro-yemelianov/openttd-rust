@@ -366,10 +366,18 @@ pub struct AircraftDef {
     pub name: String,
     pub aircraft_type: AircraftType,
     pub max_speed_kmh: u16,
+    /// `AircraftVehicleInfo::acceleration`
+    #[serde(default = "propeller_acceleration")]
+    pub acceleration: u16,
     pub capacity: u32,
     pub cost: Money,
     pub running_cost: Money,
     pub min_runway_length: u16,
+}
+
+/// For saves that do not hold the acceleration.
+fn propeller_acceleration() -> u16 {
+    18
 }
 
 impl AircraftDef {
@@ -378,7 +386,8 @@ impl AircraftDef {
             engine_id: EngineID(10),
             name: "Sampson U52".into(),
             aircraft_type: AircraftType::SmallPropeller,
-            max_speed_kmh: 240,
+            max_speed_kmh: 473,
+            acceleration: 18,
             capacity: 25,
             cost: Money(38_281),
             running_cost: Money(3_187),
@@ -391,7 +400,8 @@ impl AircraftDef {
             engine_id: EngineID(11),
             name: "Bakewell Luckett LB-8".into(),
             aircraft_type: AircraftType::PassengerJetliner,
-            max_speed_kmh: 780,
+            max_speed_kmh: 947,
+            acceleration: 40,
             capacity: 200,
             cost: Money(49_218),
             running_cost: Money(9_000),
@@ -404,7 +414,8 @@ impl AircraftDef {
             engine_id: EngineID(12),
             name: "Tricario Helicopter".into(),
             aircraft_type: AircraftType::Helicopter,
-            max_speed_kmh: 210,
+            max_speed_kmh: 320,
+            acceleration: 20,
             capacity: 40,
             cost: Money(41_015),
             running_cost: Money(3_037),
@@ -421,7 +432,6 @@ pub struct AircraftConsist {
     pub flight_state: AircraftFlightState,
     pub altitude_z: u8,
     pub speed_kmh: u16,
-    pub target_speed_kmh: u16,
     pub origin_airport: Option<AirportID>,
     pub destination_airport: Option<AirportID>,
     pub assigned_runway: Option<u8>,
@@ -437,29 +447,11 @@ impl AircraftConsist {
             flight_state: AircraftFlightState::ParkedAtGate { gate_idx: 0 },
             altitude_z: 0,
             speed_kmh: 0,
-            target_speed_kmh: 0,
             origin_airport: None,
             destination_airport: None,
             assigned_runway: None,
             assigned_gate: Some(0),
             sub_tile: (8, 8),
-        }
-    }
-
-    /// Step aircraft speed towards target speed.
-    pub fn step_speed(&mut self, dt_seconds: f32) {
-        if self.speed_kmh < self.target_speed_kmh {
-            let accel = 25.0 * dt_seconds; // Fast aeronautical acceleration
-            let new_speed = (self.speed_kmh as f32 + accel)
-                .min(self.target_speed_kmh as f32)
-                .min(self.def.max_speed_kmh as f32);
-            self.speed_kmh = new_speed as u16;
-        } else if self.speed_kmh > self.target_speed_kmh {
-            let decel = 35.0 * dt_seconds; // Wheel brakes / aerodynamic drag
-            let new_speed = (self.speed_kmh as f32 - decel)
-                .max(self.target_speed_kmh as f32)
-                .max(0.0);
-            self.speed_kmh = new_speed as u16;
         }
     }
 }

@@ -45,7 +45,9 @@ fn wagons() {
 #[test]
 fn aircraft() {
     for d in [AircraftDef::default_propeller(), AircraftDef::default_jetliner(), AircraftDef::default_helicopter()] {
-        let [price, running, _, capacity, _, _] = sold(&d.name);
-        assert_eq!([d.cost.0, d.running_cost.0, d.capacity.into()], [price, running, capacity], "{}", d.name);
+        // Scripts see the speed at which aircraft cover the map, a quarter of the one that players see.
+        let [price, running, speed, capacity, _, _] = sold(&d.name);
+        let ours = [d.cost.0, d.running_cost.0, i64::from(d.max_speed_kmh / 4), d.capacity.into()];
+        assert_eq!(ours, [price, running, speed, capacity], "{}", d.name);
     }
 }

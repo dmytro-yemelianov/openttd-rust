@@ -22,7 +22,7 @@ impl World {
     ///
     /// `sale_tick` is the tick a sold vehicle's age is measured at: callers
     /// running before the end-of-cycle `advance_tick` pass the tick the cycle
-    /// will end on (see `running_costs::age_periods`).
+    /// will end on (see `running_costs::age_days`).
     pub fn execute_command(
         &mut self,
         command: &Command,
@@ -354,8 +354,8 @@ impl World {
                     )));
                 }
                 let purchase_price = running_costs::vehicle_purchase_price(self, &vehicle);
-                let age = running_costs::age_periods(sale_tick, vehicle.built_at);
-                let proceeds = transport_economy::costs::resale_value(purchase_price, age);
+                let age = running_costs::age_days(sale_tick, vehicle.built_at);
+                let proceeds = transport_economy::costs::vehicle_value(purchase_price, age);
 
                 let company = match self.companies.get_mut(company_id) {
                     Some(c) => c,
