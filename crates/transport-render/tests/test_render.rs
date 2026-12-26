@@ -238,3 +238,177 @@ fn test_software_framebuffer_ppm_and_bmp() {
     assert!(bmp.starts_with(b"BM"));
     assert_eq!(bmp.len(), 54 + (64 * 3) * 48);
 }
+
+#[test]
+fn test_sprite_atlas_load_curated_and_fallback() {
+    use std::path::Path;
+    use transport_render::atlas::SpriteAtlas;
+
+    // Test fallback atlas creation
+    let fallback = SpriteAtlas::with_builtin_fallback();
+    assert!(fallback.get(&SpriteId::Terrain(TileKind::Grass)).is_some());
+    assert!(fallback.get(&SpriteId::Terrain(TileKind::Water)).is_some());
+    assert!(fallback
+        .get(&SpriteId::Vehicle(VehicleKind::Ship, Heading8::North))
+        .is_some());
+
+    // Test loading curated assets from disk
+    let curated_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sprites/curated");
+    if curated_path.exists() {
+        let mut atlas = SpriteAtlas::new();
+        let loaded = atlas
+            .load_curated_assets(&curated_path)
+            .expect("Loading curated assets must succeed");
+        assert!(loaded >= 6, "Must load at least 6 curated sprites");
+
+        let grass_bmp = atlas
+            .get(&SpriteId::Terrain(TileKind::Grass))
+            .expect("Grass sprite must be present");
+        assert_eq!(grass_bmp.width, 64);
+        assert_eq!(grass_bmp.height, 32);
+        assert_eq!(grass_bmp.origin_x, 32);
+        assert_eq!(grass_bmp.origin_y, 16);
+    }
+}
+
+#[test]
+fn test_software_framebuffer_sprite_rendering() {
+    use std::path::Path;
+    use transport_render::SoftwareFramebuffer;
+
+    let mut fb = SoftwareFramebuffer::new(128, 128);
+    let curated_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sprites/curated");
+    if curated_path.exists() {
+        let _ = fb.atlas.load_curated_assets(&curated_path);
+    }
+
+    fb.begin_frame(128, 128, Color::BLACK);
+    // Draw grass sprite at center
+    fb.draw_sprite(
+        Vec2::new(64.0, 64.0),
+        SpriteId::Terrain(TileKind::Grass),
+        0.0,
+        Color::WHITE,
+    );
+    // Draw ship sprite
+    fb.draw_sprite(
+        Vec2::new(64.0, 50.0),
+        SpriteId::Vehicle(VehicleKind::Ship, Heading8::East),
+        10.0,
+        Color::WHITE,
+    );
+    fb.end_frame();
+
+    // Check that non-background pixels were drawn
+    let non_black_count = fb.pixels.iter().filter(|&&p| p != 0xFF000000).count();
+    assert!(
+        non_black_count > 100,
+        "Framebuffer should contain rendered sprite pixels, got {non_black_count}"
+    );
+
+    let bmp = fb.to_bmp();
+    assert!(bmp.len() > 54);
+}
+
+#[test]
+fn test_export_rendered_scene_image() {
+    use std::fs;
+    use std::path::Path;
+    use transport_render::SoftwareFramebuffer;
+
+    let width = 640;
+    let height = 480;
+    let mut fb = SoftwareFramebuffer::new(width, height);
+    let curated_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sprites/curated");
+    if curated_path.exists() {
+        let _ = fb.atlas.load_curated_assets(&curated_path);
+    }
+
+    fb.begin_frame(width, height, Color::rgb(15, 20, 28));
+
+    let center_x = 320.0;
+    let center_y = 100.0;
+
+    // Painter's sorting: sum = tx + ty
+    for sum in 0..=18 {
+        for tx in 0..=9 {
+            let ty = sum - tx;
+            if !(0..=9).contains(&ty) {
+                continue;
+            }
+
+            let sx = (tx as f32 - ty as f32) * 32.0 + center_x;
+            let sy = (tx as f32 + ty as f32) * 16.0 + center_y;
+
+            let is_water = tx < 4 && ty < 4;
+            let is_dock = (tx == 4 && ty == 2) || (tx == 2 && ty == 4);
+
+            if is_water {
+                fb.draw_sprite(
+                    Vec2::new(sx, sy),
+                    SpriteId::Terrain(TileKind::Water),
+                    0.0,
+                    Color::WHITE,
+                );
+            } else if is_dock {
+                fb.draw_sprite(
+                    Vec2::new(sx, sy),
+                    SpriteId::Terrain(TileKind::Station),
+                    0.0,
+                    Color::WHITE,
+                );
+            } else {
+                fb.draw_sprite(
+                    Vec2::new(sx, sy),
+                    SpriteId::Terrain(TileKind::Grass),
+                    0.0,
+                    Color::WHITE,
+                );
+
+                // Add town buildings
+                if (tx == 6 && ty == 5) || (tx == 7 && ty == 6) {
+                    fb.draw_sprite(
+                        Vec2::new(sx, sy),
+                        SpriteId::Building(BuildingKind::Residential),
+                        10.0,
+                        Color::WHITE,
+                    );
+                } else if tx == 7 && ty == 5 {
+                    fb.draw_sprite(
+                        Vec2::new(sx, sy),
+                        SpriteId::Building(BuildingKind::Commercial),
+                        10.0,
+                        Color::WHITE,
+                    );
+                } else if (tx + ty * 3) % 4 == 0 {
+                    // Trees scattered across the grass
+                    fb.draw_sprite(
+                        Vec2::new(sx, sy),
+                        SpriteId::Terrain(TileKind::Trees),
+                        5.0,
+                        Color::WHITE,
+                    );
+                }
+            }
+
+            // Ferry sailing across the water
+            if tx == 2 && ty == 2 {
+                fb.draw_sprite(
+                    Vec2::new(sx, sy),
+                    SpriteId::Vehicle(VehicleKind::Ship, Heading8::East),
+                    20.0,
+                    Color::WHITE,
+                );
+            }
+        }
+    }
+
+    fb.end_frame();
+
+    let bmp = fb.to_bmp();
+    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let _ = fs::create_dir_all(&out_dir);
+    let out_path = out_dir.join("rendered_scene.bmp");
+    fs::write(&out_path, &bmp).expect("Failed to write rendered_scene.bmp");
+    assert!(out_path.exists());
+}

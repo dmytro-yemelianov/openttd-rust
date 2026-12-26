@@ -1,7 +1,8 @@
 use transport_sim::World;
-use transport_types::enum_::TileKind;
+use transport_types::enum_::{IndustryType, TileKind};
 use transport_types::unit::Money;
-use transport_types::{BuildingID, CompanyID, TileIndex, TownID};
+use transport_types::{BuildingID, CompanyID, IndustryID, TileIndex, TownID};
+use transport_world::industry::Industry;
 use transport_world::town::{Building, BuildingKind, Town};
 use transport_world::{Company, Map, MapSize, Tile, TileBase, TileExtension};
 
@@ -70,6 +71,7 @@ pub struct MapGenConfig {
     pub seed: u64,
     pub sea_level: u16,
     pub num_towns: u32,
+    pub num_industries: u32,
     pub starting_capital: Money,
 }
 
@@ -80,6 +82,7 @@ impl Default for MapGenConfig {
             seed: 42,
             sea_level: 4,
             num_towns: 4,
+            num_industries: 4,
             starting_capital: Money(100_000),
         }
     }
@@ -287,7 +290,135 @@ impl MapGenerator {
             placed_towns += 1;
         }
 
-        // 4. Initialize Company
+        // 4. Place Complementary Industry Pairs (Producers & Consumers)
+        let mut industry_id_counter = 1u32;
+        let mut placed_industries = 0;
+        let ind_attempts_max = config.num_industries * 40;
+        let mut ind_attempts = 0;
+
+        let industry_templates = [
+            (
+                IndustryType::CoalMine,
+                IndustryType::PowerPlant,
+                "Coal Mine",
+                "Power Station",
+            ),
+            (
+                IndustryType::Forest,
+                IndustryType::Sawmill,
+                "Forest",
+                "Sawmill",
+            ),
+        ];
+
+        while placed_industries < config.num_industries && ind_attempts < ind_attempts_max {
+            ind_attempts += 1;
+            let (prim_type, sec_type, prim_label, sec_label) =
+                industry_templates[(placed_industries as usize) % industry_templates.len()];
+
+            // 1. Candidate anchor tile for primary industry (2x2 footprint)
+            let px = (rng.gen_range((width.saturating_sub(6)) as u32) + 2) as u16;
+            let py = (rng.gen_range((height.saturating_sub(6)) as u32) + 2) as u16;
+            let p_pos = TileIndex::new(px, py);
+
+            let primary_fit = (0..2).all(|dx| {
+                (0..2).all(|dy| {
+                    let t = TileIndex::new(px + dx, py + dy);
+                    world.map.get(t).map(|tile| !tile.is_water() && tile.base.kind == TileKind::Grass).unwrap_or(false)
+                        && !world.tile_to_industry.contains_key(&t)
+                })
+            });
+
+            if !primary_fit {
+                continue;
+            }
+
+            // 2. Candidate anchor tile for secondary industry (2x2 footprint)
+            let sx = (rng.gen_range((width.saturating_sub(6)) as u32) + 2) as u16;
+            let sy = (rng.gen_range((height.saturating_sub(6)) as u32) + 2) as u16;
+            let s_pos = TileIndex::new(sx, sy);
+
+            // Hauling distance should be at least 8 tiles apart
+            let dist = (px as i32 - sx as i32).abs() + (py as i32 - sy as i32).abs();
+            if dist < 8 {
+                continue;
+            }
+
+            let secondary_fit = (0..2).all(|dx| {
+                (0..2).all(|dy| {
+                    let t = TileIndex::new(sx + dx, sy + dy);
+                    world.map.get(t).map(|tile| !tile.is_water() && tile.base.kind == TileKind::Grass).unwrap_or(false)
+                        && !world.tile_to_industry.contains_key(&t)
+                })
+            });
+
+            if !secondary_fit {
+                continue;
+            }
+
+            // Register primary industry
+            let prim_id = IndustryID(industry_id_counter);
+            industry_id_counter += 1;
+            let prim_industry = Industry::new(
+                prim_id,
+                format!("{} #{}", prim_label, placed_industries + 1),
+                prim_type,
+                p_pos,
+                (2, 2),
+                None,
+            );
+            for dx in 0..2 {
+                for dy in 0..2 {
+                    let t = TileIndex::new(px + dx, py + dy);
+                    if let Some(tile) = world.map.get_mut(t) {
+                        tile.base.kind = TileKind::Industry;
+                    }
+                }
+            }
+            world.add_industry(prim_industry);
+
+            // Register secondary industry
+            let sec_id = IndustryID(industry_id_counter);
+            industry_id_counter += 1;
+            let sec_industry = Industry::new(
+                sec_id,
+                format!("{} #{}", sec_label, placed_industries + 1),
+                sec_type,
+                s_pos,
+                (2, 2),
+                None,
+            );
+            for dx in 0..2 {
+                for dy in 0..2 {
+                    let t = TileIndex::new(sx + dx, sy + dy);
+                    if let Some(tile) = world.map.get_mut(t) {
+                        tile.base.kind = TileKind::Industry;
+                    }
+                }
+            }
+            world.add_industry(sec_industry);
+
+            placed_industries += 1;
+        }
+
+        // 5. Place lush tree groves on grasslands and hills
+        for y in 1..height.saturating_sub(1) {
+            for x in 1..width.saturating_sub(1) {
+                let t = TileIndex::new(x, y);
+                if let Some(tile) = world.map.get_mut(t) {
+                    if tile.base.kind == TileKind::Grass && !world.tile_to_industry.contains_key(&t) {
+                        let prob = if tile.base.height > 1 { 18 } else { 8 };
+                        if rng.gen_range(100) < prob {
+                            tile.base.kind = TileKind::Trees;
+                        }
+                    }
+                }
+            }
+        }
+
+        world.rebuild_derived_indexes();
+
+        // 6. Initialize Company
         let company_id = CompanyID(1);
         let player_company = Company::new(
             company_id,

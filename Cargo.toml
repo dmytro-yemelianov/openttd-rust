@@ -13,6 +13,8 @@ members = [
     "crates/transport-dashboard",
     "crates/transport-cli",
     "crates/transport-wasm",
+    "crates/transport-world-render",
+    "crates/transport-economy",
 ]
 
 [workspace.package]

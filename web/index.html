@@ -140,6 +140,25 @@
     button:hover { background: #1d4ed8; }
     button.secondary { background: #334155; }
     button.secondary:hover { background: #475569; }
+
+    .tool-btn {
+      background: #1e293b;
+      border: 1px solid var(--border-color);
+      color: var(--text-main);
+      padding: 8px 10px;
+      font-size: 0.8rem;
+      border-radius: 6px;
+      cursor: pointer;
+      text-align: center;
+      transition: all 0.15s;
+    }
+    .tool-btn:hover { background: #334155; }
+    .tool-btn.active {
+      background: #2563eb;
+      border-color: #38bdf8;
+      color: white;
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -148,7 +167,7 @@
       <h1>openttd-rust <span class="badge">Pure Decoupled Presentation</span></h1>
     </div>
     <div class="header-status">
-      <span style="color: var(--accent-green); font-weight: 600;">● Engine Online</span>
+      <span id="engineStatus" style="color: var(--accent-green); font-weight: 600;">● Engine Online</span>
     </div>
   </header>
 
@@ -157,11 +176,67 @@
       <canvas id="gameCanvas" width="800" height="600"></canvas>
       <div class="canvas-overlay">
         <div><strong>Projection:</strong> Classical 2:1 Dimetric Isometric</div>
-        <div><strong>Controls:</strong> Drag to Pan | Scroll to Zoom</div>
+        <div><strong>Controls:</strong> Drag to Pan | Scroll to Zoom | Click to Build</div>
       </div>
     </div>
 
     <div class="sidebar">
+      <div class="card">
+        <h2>Rail &amp; Infrastructure Tools</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+          <button id="toolPan" class="tool-btn active">🔍 Pan View</button>
+          <button id="toolRailX" class="tool-btn">↗ Track X</button>
+          <button id="toolRailY" class="tool-btn">↖ Track Y</button>
+          <button id="toolSignal" class="tool-btn">🚦 PBS Signal</button>
+        </div>
+        <div style="margin-top: 8px;">
+          <button id="toolSpawnTrain" class="tool-btn" style="width: 100%; background: #15803d; color: white;">🚂 Spawn Train Consist</button>
+        </div>
+        <div style="font-size: 0.75rem; color: var(--text-dim); margin-top: 8px;" id="toolHelpText">
+          Mode: Pan &amp; Inspect. Click and drag to navigate the map.
+        </div>
+      </div>
+
+      <div class="card" id="roadTools">
+        <h2>Road &amp; Vehicle Tools</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+          <button id="toolRoadX" class="tool-btn">↗ Road X</button>
+          <button id="toolRoadY" class="tool-btn">↖ Road Y</button>
+          <button id="toolCrossroad" class="tool-btn">┼ Crossroad</button>
+          <button id="toolBusStop" class="tool-btn">🚏 Bus Stop</button>
+          <button id="toolTruckBay" class="tool-btn">📦 Truck Bay</button>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+          <button id="toolSpawnBus" class="tool-btn" style="background: #2563eb; color: white;">🚌 Spawn Bus</button>
+          <button id="toolSpawnTruck" class="tool-btn" style="background: #d97706; color: white;">🚚 Spawn Truck</button>
+        </div>
+      </div>
+
+      <div class="card" id="bridgeTunnelTools">
+        <h2>Bridges &amp; Tunnels</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+          <button id="toolBridgeRail" class="tool-btn">🌉 Rail Bridge</button>
+          <button id="toolBridgeRoad" class="tool-btn">🌉 Road Bridge</button>
+          <button id="toolTunnelRail" class="tool-btn">🕳️ Rail Tunnel</button>
+          <button id="toolTunnelRoad" class="tool-btn">🕳️ Road Tunnel</button>
+        </div>
+      </div>
+
+      <div class="card" id="aviationTools">
+        <h2>Airports &amp; Aviation</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+          <button id="toolAirportSmall" class="tool-btn">🛫 Airfield (4x3)</button>
+          <button id="toolAirportCity" class="tool-btn">✈️ City (6x6)</button>
+          <button id="toolAirportMetro" class="tool-btn">🏢 Metro (8x6)</button>
+          <button id="toolHeliport" class="tool-btn">🚁 Heliport (1x1)</button>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 8px;">
+          <button id="toolSpawnPropeller" class="tool-btn" style="background: #0284c7; color: white;">🛩️ Prop</button>
+          <button id="toolSpawnJetliner" class="tool-btn" style="background: #7c3aed; color: white;">✈️ Jet</button>
+          <button id="toolSpawnHelicopter" class="tool-btn" style="background: #059669; color: white;">🚁 Heli</button>
+        </div>
+      </div>
+
       <div class="card">
         <h2>Simulation Controls</h2>
         <div class="metric-row">
@@ -217,6 +292,6 @@
     </div>
   </main>
 
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

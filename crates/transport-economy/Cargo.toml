@@ -1,0 +1,11 @@
+[package]
+name = "transport-economy"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+transport-types = { path = "../transport-types" }
+
+[dev-dependencies]
+proptest = "1.4"

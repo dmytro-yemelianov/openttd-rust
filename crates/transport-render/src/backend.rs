@@ -126,11 +126,41 @@ impl Heading8 {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SpriteId {
     Terrain(TileKind),
+    SlopeGrass(u8),
+    SlopeShore(u8),
     Vehicle(VehicleKind, Heading8),
     Building(BuildingKind),
     Station(StationID),
     Peep,
     WaterSurface,
+    RailTrack(transport_types::TrackBits),
+    RailSignal(transport_types::SignalType, transport_types::SignalState),
+    Road(transport_types::RoadBits),
+    RoadStop(transport_types::RoadStopType),
+    Industry(transport_types::enum_::IndustryType),
+    BridgeRamp(
+        transport_types::TransportMode,
+        transport_types::BridgeAxis,
+        bool,
+    ),
+    BridgeMiddle(
+        transport_types::TransportMode,
+        transport_types::BridgeAxis,
+        transport_types::BridgeType,
+    ),
+    TunnelPortal(
+        transport_types::TransportMode,
+        transport_types::BridgeAxis,
+        bool,
+    ),
+    AirportTile(
+        transport_types::AirportType,
+        transport_types::AirportTileElement,
+    ),
+    Aircraft(
+        transport_types::AircraftType,
+        Heading8,
+    ),
     Custom(u32),
 }
 

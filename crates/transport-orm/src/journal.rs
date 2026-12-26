@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use transport_sim::kernel::intent::KernelIntent;
 use transport_sim::World;
+use transport_types::{CapabilityToken, Ticks};
 
 /// Magic bytes at the start of every WAL frame: b"TPWA" (Transport Write-Ahead).
 pub const WAL_MAGIC: [u8; 4] = [0x54, 0x50, 0x57, 0x41];
@@ -85,36 +86,35 @@ pub struct JournalWriter {
 
 impl JournalWriter {
     /// Open or create an append-only WAL file.
+    ///
+    /// A reader stops at the first damaged frame, so anything appended after
+    /// one would be lost. Bytes from that point on are moved to
+    /// `<path>.corrupt` before writing continues.
     pub fn open<P: AsRef<Path>>(path: P) -> io::Result<Self> {
+        let path = path.as_ref();
         let mut file = OpenOptions::new()
             .create(true)
             .read(true)
             .append(true)
             .open(path)?;
 
-        // Scan existing frames to determine next sequence number
-        let next_sequence = Self::scan_last_sequence(&mut file)?;
+        let (records, valid_len) = read_valid_records(&mut file)?;
+        if valid_len < file.metadata()?.len() {
+            let mut damaged = Vec::new();
+            file.seek(SeekFrom::Start(valid_len))?;
+            file.read_to_end(&mut damaged)?;
+            let mut aside = path.as_os_str().to_owned();
+            aside.push(".corrupt");
+            let mut aside = OpenOptions::new().create(true).append(true).open(aside)?;
+            aside.write_all(&damaged)?;
+            aside.sync_all()?;
+            file.set_len(valid_len)?;
+            file.sync_all()?;
+        }
         Ok(Self {
             file,
-            next_sequence,
+            next_sequence: records.last().map_or(0, |r| r.sequence_number + 1),
         })
-    }
-
-    fn scan_last_sequence(file: &mut File) -> io::Result<u64> {
-        file.seek(SeekFrom::Start(0))?;
-        let mut last_seq = 0u64;
-        let mut header_buf = [0u8; FrameHeader::SIZE];
-
-        while let Ok(()) = file.read_exact(&mut header_buf) {
-            if let Some(header) = FrameHeader::from_bytes(&header_buf) {
-                last_seq = header.sequence_number + 1;
-                file.seek(SeekFrom::Current(header.payload_len as i64))?;
-            } else {
-                break;
-            }
-        }
-        file.seek(SeekFrom::End(0))?;
-        Ok(last_seq)
     }
 
     /// Append a batch of committed intents to the WAL.
@@ -140,9 +140,14 @@ impl JournalWriter {
             checksum,
         };
 
-        self.file.write_all(&header.to_bytes())?;
-        self.file.write_all(&payload)?;
-        self.file.flush()?;
+        let start = self.file.metadata()?.len();
+        let mut frame = header.to_bytes().to_vec();
+        frame.extend_from_slice(&payload);
+        if let Err(e) = self.file.write_all(&frame) {
+            // Do not leave half a frame for later appends to land behind.
+            self.file.set_len(start)?;
+            return Err(e);
+        }
 
         let assigned_seq = self.next_sequence;
         self.next_sequence += 1;
@@ -168,136 +173,73 @@ impl JournalReader {
 
     /// Read all valid records up to the first corruption or unexpected EOF.
     pub fn read_all_valid(&mut self) -> io::Result<Vec<JournalRecord>> {
-        self.file.seek(SeekFrom::Start(0))?;
-        let mut records = Vec::new();
-        let mut header_buf = [0u8; FrameHeader::SIZE];
-
-        loop {
-            match self.file.read_exact(&mut header_buf) {
-                Ok(()) => {
-                    let Some(header) = FrameHeader::from_bytes(&header_buf) else {
-                        // Invalid magic: corrupt boundary
-                        break;
-                    };
-
-                    let mut payload = vec![0u8; header.payload_len as usize];
-                    if self.file.read_exact(&mut payload).is_err() {
-                        // Truncated payload from crash
-                        break;
-                    }
-
-                    if compute_crc32(&payload) != header.checksum {
-                        // CRC checksum mismatch: corrupted record
-                        break;
-                    }
-
-                    if let Ok(record) = serde_json::from_slice::<JournalRecord>(&payload) {
-                        records.push(record);
-                    } else {
-                        break;
-                    }
-                }
-                Err(ref e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                    // Normal clean EOF
-                    break;
-                }
-                Err(e) => return Err(e),
-            }
-        }
-
-        Ok(records)
+        Ok(read_valid_records(&mut self.file)?.0)
     }
 }
 
-/// Apply a single KernelIntent directly into World state.
+/// Read frames from the start until the first damaged or incomplete one.
+/// Returns the records and the byte length they occupy.
+fn read_valid_records(file: &mut File) -> io::Result<(Vec<JournalRecord>, u64)> {
+    let file_len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(0))?;
+    let mut reader = BufReader::new(file);
+    let mut records = Vec::new();
+    let mut valid_len = 0u64;
+    let mut header_buf = [0u8; FrameHeader::SIZE];
+
+    while valid_len + FrameHeader::SIZE as u64 <= file_len {
+        reader.read_exact(&mut header_buf)?;
+        let Some(header) = FrameHeader::from_bytes(&header_buf) else {
+            break;
+        };
+        // The length is not covered by the checksum: bound it by the file
+        // before allocating.
+        let end = valid_len + FrameHeader::SIZE as u64 + u64::from(header.payload_len);
+        if end > file_len {
+            break;
+        }
+        let mut payload = vec![0u8; header.payload_len as usize];
+        reader.read_exact(&mut payload)?;
+        if compute_crc32(&payload) != header.checksum {
+            break;
+        }
+        let Ok(record) = serde_json::from_slice::<JournalRecord>(&payload) else {
+            break;
+        };
+        records.push(record);
+        valid_len = end;
+    }
+    Ok((records, valid_len))
+}
+
+/// Apply a journaled intent to `world`, whose tick must be the record's tick.
 pub fn apply_intent_to_world(world: &mut World, intent: &KernelIntent) {
-    match intent {
-        KernelIntent::CreditRevenue { company_id, amount } => {
-            if let Some(company) = world.companies.get_mut(company_id) {
-                company.money = company.money.saturating_add(*amount);
-            }
-        }
-        KernelIntent::DeductCost { company_id, amount } => {
-            if let Some(company) = world.companies.get_mut(company_id) {
-                company.money = company.money.saturating_sub(*amount);
-            }
-        }
-        KernelIntent::MoveVehicle {
-            vehicle_id,
-            to_tile,
-        } => {
-            if let Some(vehicle) = world.vehicles.get_mut(vehicle_id) {
-                if world.map.size().is_valid_index(*to_tile) {
-                    vehicle.position = *to_tile;
-                }
-            }
-        }
-        KernelIntent::TransferCargo {
-            vehicle_id,
-            station_id,
-            cargo_type,
-            amount,
-            is_load,
-        } => {
-            if *is_load {
-                let to_load = if let Some(station) = world.stations.get_mut(station_id) {
-                    if let Some(goods) = station.goods.iter_mut().find(|g| g.cargo_type == *cargo_type) {
-                        let transfer = std::cmp::min(goods.amount.0, amount.0);
-                        goods.amount.0 -= transfer;
-                        transport_types::CargoAmount(transfer)
-                    } else {
-                        transport_types::CargoAmount(0)
-                    }
-                } else {
-                    transport_types::CargoAmount(0)
-                };
-
-                if to_load.0 > 0 {
-                    if let Some(vehicle) = world.vehicles.get_mut(vehicle_id) {
-                        if let Some(e) = vehicle.cargo.iter_mut().find(|(c, _)| *c == *cargo_type) {
-                            e.1 .0 += to_load.0;
-                        } else {
-                            vehicle.cargo.push((*cargo_type, to_load));
-                        }
-                    }
-                }
-            } else {
-                let to_unload = if let Some(vehicle) = world.vehicles.get_mut(vehicle_id) {
-                    if let Some(e) = vehicle.cargo.iter_mut().find(|(c, _)| *c == *cargo_type) {
-                        let transfer = std::cmp::min(e.1 .0, amount.0);
-                        e.1 .0 -= transfer;
-                        transport_types::CargoAmount(transfer)
-                    } else {
-                        transport_types::CargoAmount(0)
-                    }
-                } else {
-                    transport_types::CargoAmount(0)
-                };
-
-                if to_unload.0 > 0 {
-                    if let Some(station) = world.stations.get_mut(station_id) {
-                        if let Some(g) = station.goods.iter_mut().find(|g| g.cargo_type == *cargo_type) {
-                            g.delivered_since_last_visit.0 += to_unload.0;
-                        } else {
-                            let mut g = transport_world::definitions::GoodsEntry::new(*cargo_type);
-                            g.delivered_since_last_visit = to_unload;
-                            station.goods.push(g);
-                        }
-                    }
-                }
-            }
-        }
-        KernelIntent::EmitEvent(_) => {}
+    if let KernelIntent::CommandApplied(command) = intent {
+        // Only commands that were authorized and succeeded are journaled.
+        let sale_tick = Ticks(world.tick.0.saturating_add(1));
+        world.execute_command(command, CapabilityToken::System, sale_tick);
+    } else {
+        world.apply_intent(intent);
     }
 }
 
-/// Replay an entire sequence of journal records onto an initial World state.
+/// Replay journal records onto a world, leaving it at the end of the last one.
+///
+/// Records from before `world.tick` are already part of the world and are
+/// skipped, so a snapshot can be combined with a journal that predates it.
+///
+/// The journal holds commands and staged intents. State that drivers change
+/// directly (a vehicle's order progress, cargo moved by `LogisticsDriver`) is
+/// not in it and comes back only as of the snapshot.
 pub fn replay_journal(mut world: World, records: &[JournalRecord]) -> World {
-    for record in records {
-        world.tick = transport_types::Ticks(record.tick);
+    world.rebuild_derived_indexes();
+    let start = world.tick.0;
+    for record in records.iter().filter(|r| r.tick >= start) {
+        world.tick = Ticks(record.tick);
         for intent in &record.intents {
             apply_intent_to_world(&mut world, intent);
         }
+        world.advance_tick();
     }
     world.rebuild_derived_indexes();
     world

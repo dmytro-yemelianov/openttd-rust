@@ -1,9 +1,9 @@
 use std::sync::Arc;
-use transport_sim::kernel::{DriverError, KernelContext, Phase, SubsystemDriver};
-use transport_sim::Command;
-use transport_types::{CapabilityToken, CompanyID, ServiceId, ServicePriority};
-use transport_world::definitions::Station;
-use transport_world::entities::{Company, Vehicle};
+use transport_sim::kernel::{
+    DriverError, KernelContext, KernelEvent, KernelIntent, Phase, SubsystemDriver,
+};
+use transport_sim::{Command, CommandResult, CommandSuccess};
+use transport_types::{ServiceId, ServicePriority, Ticks};
 
 use crate::ingress::CommandQueue;
 use crate::ring::EventRingBuffer;
@@ -51,109 +51,144 @@ impl ApiSubsystemDriver {
                 continue;
             }
 
-            // 2. Execute authorized command
-            self.execute_command(&cmd.command, ctx);
+            // 2. Execute it. `World::execute_command` checks the token again
+            // against what the command itself touches: the envelope's
+            // `company_id` is only what the client claims.
+            // `ctx.tick + 1` is the tick this cycle ends on, which is when
+            // `Simulator` callers would see the same sale.
+            let sale_tick = Ticks(ctx.tick.0.saturating_add(1));
+            let result = ctx
+                .world
+                .execute_command(&cmd.command, cmd.capability_token, sale_tick);
+            if let CommandResult::Success(success) = result {
+                self.publish(&cmd.command, &success, ctx);
+                ctx.stage_intent(
+                    cmd.capability_token,
+                    KernelIntent::CommandApplied(Box::new(cmd.command)),
+                );
+            }
         }
 
         Ok(())
     }
 
-    /// Execute command mutations against the world state.
-    fn execute_command(&self, command: &Command, ctx: &mut KernelContext) {
-        match command {
-            Command::CreateCompany { name, money, color } => {
-                let id = CompanyID((ctx.world.companies.len() + 1) as u32);
-                let company = Company::new(id, name.clone(), *money, *color);
-                ctx.world.companies.insert(id, company);
-            }
-            Command::BuildStation {
-                company_id,
-                name,
-                tiles,
-            } => {
-                if !ctx.world.companies.contains_key(company_id) || tiles.is_empty() {
-                    return;
-                }
-                let station_id = transport_types::StationID((ctx.world.stations.len() + 1) as u32);
-                let mut st = Station::new(station_id, name.clone(), tiles.clone());
-                st.company_id = Some(*company_id);
-
-                for tile in tiles {
-                    if ctx.world.map.size().is_valid_index(*tile) {
-                        let _ = ctx.world.map.set_station_at(*tile, station_id, Some(*company_id));
-                        ctx.world.tile_to_station.insert(*tile, station_id);
-                    }
-                }
-                ctx.world.stations.insert(station_id, st);
-            }
-            Command::PurchaseVehicle {
-                company_id,
-                engine_id,
-                kind,
-                position,
-                order_list_id,
-            } => {
-                if !ctx.world.companies.contains_key(company_id) {
-                    return;
-                }
-                let vehicle_id = transport_types::VehicleID((ctx.world.vehicles.len() + 1) as u32);
-                let veh = Vehicle::new(
+    /// Announce a command that succeeded.
+    fn publish(&self, command: &Command, success: &CommandSuccess, ctx: &mut KernelContext) {
+        let tick = ctx.tick;
+        let event = match (command, success) {
+            (
+                Command::CreateCompany { name, money, color },
+                CommandSuccess::CompanyCreated(company_id),
+            ) => Event::CompanyCreated {
+                company_id: *company_id,
+                name: name.clone(),
+                money: *money,
+                color: *color,
+                tick,
+            },
+            (
+                Command::BuildStation {
+                    company_id,
+                    name,
+                    tiles,
+                },
+                CommandSuccess::StationBuilt(station_id),
+            ) => Event::StationBuilt {
+                station_id: *station_id,
+                company_id: *company_id,
+                name: name.clone(),
+                tiles: tiles.clone(),
+                tick,
+            },
+            (
+                Command::PurchaseVehicle {
+                    company_id,
+                    engine_id,
+                    position,
+                    ..
+                },
+                CommandSuccess::VehiclePurchased(vehicle_id),
+            ) => Event::VehiclePurchased {
+                vehicle_id: *vehicle_id,
+                company_id: *company_id,
+                engine_id: *engine_id,
+                position: *position,
+                tick,
+            },
+            (
+                Command::BuildRail {
+                    company_id,
+                    tile,
+                    track,
+                    rail_type,
+                },
+                _,
+            ) => Event::RailBuilt {
+                company_id: *company_id,
+                tile: *tile,
+                track: *track,
+                rail_type: *rail_type,
+                tick,
+            },
+            (
+                Command::RemoveRail {
+                    company_id,
+                    tile,
+                    track,
+                },
+                _,
+            ) => Event::RailRemoved {
+                company_id: *company_id,
+                tile: *tile,
+                track: *track,
+                tick,
+            },
+            (
+                Command::BuildSignal {
+                    company_id,
+                    tile,
+                    signal,
+                    one_way,
+                },
+                _,
+            ) => Event::SignalBuilt {
+                company_id: *company_id,
+                tile: *tile,
+                signal: *signal,
+                one_way: *one_way,
+                tick,
+            },
+            // Cargo moves are kernel events, published during egress together
+            // with the ones the logistics driver causes.
+            (
+                Command::LoadCargo {
                     vehicle_id,
-                    *company_id,
-                    *engine_id,
-                    *kind,
-                    *position,
-                    *order_list_id,
-                );
-                ctx.world.vehicles.insert(vehicle_id, veh);
-            }
-            Command::CreateOrderList {} => {
-                let id = transport_types::OrderListID((ctx.world.order_lists.len() + 1) as u32);
-                ctx.world.order_lists.insert(id, Vec::new());
-            }
-            Command::AddOrderToList {
-                order_list_id,
-                order,
-            } => {
-                if let Some(list) = ctx.world.order_lists.get_mut(order_list_id) {
-                    list.push(order.clone());
+                    station_id,
+                    cargo_type,
+                    ..
                 }
+                | Command::UnloadCargo {
+                    vehicle_id,
+                    station_id,
+                    cargo_type,
+                    ..
+                },
+                CommandSuccess::CargoLoaded { transferred }
+                | CommandSuccess::CargoUnloaded { transferred, .. },
+            ) => {
+                ctx.emit_event(KernelEvent::CargoTransferred {
+                    vehicle_id: *vehicle_id,
+                    station_id: *station_id,
+                    cargo_type: *cargo_type,
+                    amount: *transferred,
+                    is_load: matches!(success, CommandSuccess::CargoLoaded { .. }),
+                    tick,
+                });
+                return;
             }
-            Command::LoadCargo {
-                vehicle_id,
-                station_id,
-                cargo_type,
-                amount,
-            } => {
-                ctx.stage_intent(
-                    CapabilityToken::System,
-                    transport_sim::KernelIntent::TransferCargo {
-                        vehicle_id: *vehicle_id,
-                        station_id: *station_id,
-                        cargo_type: *cargo_type,
-                        amount: *amount,
-                        is_load: true,
-                    },
-                );
-            }
-            Command::UnloadCargo {
-                vehicle_id,
-                station_id,
-                cargo_type,
-                amount,
-            } => {
-                ctx.stage_intent(
-                    CapabilityToken::System,
-                    transport_sim::KernelIntent::TransferCargo {
-                        vehicle_id: *vehicle_id,
-                        station_id: *station_id,
-                        cargo_type: *cargo_type,
-                        amount: *amount,
-                        is_load: false,
-                    },
-                );
-            }
-        }
+            _ => return,
+        };
+        self.event_ring.push(event);
     }
 
     /// Publish simulation events into the ring buffer during `Phase::Egress`.

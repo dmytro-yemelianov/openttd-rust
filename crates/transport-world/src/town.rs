@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use transport_types::enum_::TileKind;
 use transport_types::{BuildingID, TileIndex, TownID};
 
@@ -74,6 +74,9 @@ pub struct Town {
     pub building_ids: Vec<BuildingID>,
     /// Accumulated growth momentum counter
     pub growth_counter: u32,
+    /// Freight goods units delivered to town catchment this month
+    #[serde(default)]
+    pub goods_delivered_this_month: u32,
 }
 
 impl Town {
@@ -88,6 +91,7 @@ impl Town {
             fulfilled_commutes: 0,
             building_ids: Vec::new(),
             growth_counter: 0,
+            goods_delivered_this_month: 0,
         }
     }
 
@@ -121,7 +125,7 @@ impl Town {
         &mut self,
         map: &mut Map,
         next_building_id: BuildingID,
-        existing_buildings: &HashMap<BuildingID, Building>,
+        existing_buildings: &BTreeMap<BuildingID, Building>,
     ) -> Option<Building> {
         let ratio = self.fulfillment_ratio();
 
@@ -131,6 +135,12 @@ impl Town {
         } else if ratio < 0.20 {
             self.growth_counter = self.growth_counter.saturating_sub(1);
         }
+
+        // Freight supply bonus: regular goods deliveries stimulate business and urban growth
+        if self.goods_delivered_this_month >= 10 {
+            self.growth_counter += 2;
+        }
+        self.goods_delivered_this_month = 0;
 
         // Trigger growth pulse every 5 sustained growth cycles
         if self.growth_counter >= 5 {
@@ -183,7 +193,7 @@ impl Town {
     fn find_expansion_tile(
         &self,
         map: &Map,
-        existing_buildings: &HashMap<BuildingID, Building>,
+        existing_buildings: &BTreeMap<BuildingID, Building>,
     ) -> Option<TileIndex> {
         let occupied_tiles: std::collections::HashSet<TileIndex> =
             existing_buildings.values().map(|b| b.tile).collect();

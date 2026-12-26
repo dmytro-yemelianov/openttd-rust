@@ -37,7 +37,7 @@ class TestCtxTool(unittest.TestCase):
 
     def test_task_command_specific(self):
         res = subprocess.run(
-            ["python3", str(CTX_SCRIPT), "task", "02"],
+            ["python3", str(CTX_SCRIPT), "task", "02_orders"],
             cwd=str(REPO_ROOT),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -45,6 +45,20 @@ class TestCtxTool(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0)
         self.assertIn("Task 2: Orders and Deterministic Ticks", res.stdout)
+
+    def test_task_command_ambiguous_prefix_is_reported(self):
+        # Several cards start with "02_"; resolving to the alphabetically first
+        # one silently hands the agent the wrong task card.
+        res = subprocess.run(
+            ["python3", str(CTX_SCRIPT), "task", "02"],
+            cwd=str(REPO_ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("ambiguous", res.stderr)
+        self.assertIn("02_orders", res.stderr)
 
     def test_slice_line_range(self):
         res = subprocess.run(

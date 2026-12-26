@@ -79,6 +79,31 @@ def isValid (pid : PersonID) : Bool :=
 
 end PersonID
 
+/-- Industry ID mirroring Rust `IndustryID(pub u32)` with `INVALID = u32::MAX` -/
+structure IndustryID where
+  val : Nat
+  deriving DecidableEq, Repr
+
+namespace IndustryID
+
+def invalid : IndustryID := ⟨2^32 - 1⟩
+
+def isValid (iid : IndustryID) : Bool :=
+  iid.val < 2^32 - 1
+
+theorem valid_implies_ne_invalid (iid : IndustryID) (h : iid.isValid = true) :
+    iid ≠ invalid := by
+  dsimp [isValid] at h
+  intro heq
+  cases iid
+  dsimp [invalid] at heq
+  injection heq with heq'
+  subst heq'
+  revert h
+  decide
+
+end IndustryID
+
 /--
   ID Allocation Safeguard:
   Models `Simulator::next_company_id_checked` from `crates/transport-sim/src/lib.rs`.

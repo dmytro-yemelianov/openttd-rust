@@ -2,8 +2,9 @@ use crate::kernel::context::KernelContext;
 use crate::kernel::driver::{DriverError, SubsystemDriver};
 use crate::kernel::intent::KernelIntent;
 use crate::kernel::phase::Phase;
+use crate::revenue::cargo_delivery_revenue;
 use transport_types::enum_::VehicleState;
-use transport_types::{CapabilityToken, CargoAmount, Money, ServiceId, ServicePriority};
+use transport_types::{CapabilityToken, CargoAmount, ServiceId, ServicePriority};
 use transport_world::definitions::GoodsEntry;
 
 /// Subsystem driver responsible for station cargo loading, unloading, and capacity limits.
@@ -50,14 +51,24 @@ impl SubsystemDriver for LogisticsDriver {
                 None => continue,
             };
 
-            // 1. Unload cargo
+            // 1. Unload cargo. `cargo` stays authoritative for what is
+            // actually delivered (revenue, station goods): some call sites
+            // set it directly without a matching packet (tests that
+            // pre-seed a vehicle's hold, older command handlers), so
+            // trusting `packets` alone here would silently drop cargo
+            // nobody ever packet-tracked. `packets` is drained in the same
+            // pass purely to clear stale provenance before the vehicle's
+            // next load; Task 3 threads real per-packet provenance through
+            // delivery when it adds distance/time-based revenue.
             let mut unloaded = Vec::new();
+            let mut drained_packets = Vec::new();
             if let Some(vehicle) = ctx.world.vehicles.get_mut(&vehicle_id) {
                 for (cargo_type, amount) in vehicle.cargo.drain(..) {
                     if amount.0 > 0 {
                         unloaded.push((cargo_type, amount));
                     }
                 }
+                drained_packets = vehicle.packets.drain();
             }
 
             for (cargo_type, amount) in unloaded {
@@ -74,8 +85,19 @@ impl SubsystemDriver for LogisticsDriver {
                         station.goods.push(g);
                     }
                 }
-                // Stage revenue intent via Capability token
-                let revenue = Money(amount.0 as i64 * 10);
+                // Revenue depends on how far this cargo came and how long it
+                // took: computed per packet from the vehicle's real
+                // provenance, with a floor-rate fallback for any units that
+                // arrived without a matching packet.
+                let revenue = cargo_delivery_revenue(
+                    &drained_packets,
+                    cargo_type,
+                    amount,
+                    pos,
+                    ctx.tick,
+                    &ctx.world.stations,
+                    &ctx.world.cargo_types,
+                );
                 ctx.stage_intent(
                     CapabilityToken::Company(company_id),
                     KernelIntent::CreditRevenue {
@@ -86,7 +108,7 @@ impl SubsystemDriver for LogisticsDriver {
             }
 
             // 2. Load cargo from station
-            let capacity = 50u32;
+            let capacity = crate::VEHICLE_CARGO_CAPACITY;
             let current_load: u32 = ctx
                 .world
                 .vehicles
@@ -95,25 +117,36 @@ impl SubsystemDriver for LogisticsDriver {
                 .unwrap_or(0);
             let available_cap = capacity.saturating_sub(current_load);
             if available_cap > 0 {
-                if let Some(station) = ctx.world.stations.get_mut(&station_id) {
-                    for goods in &mut station.goods {
+                // Find (at most) one goods entry to draw from, updating the
+                // station's waiting amount here while `station` is borrowed.
+                // The actual packet allocation and vehicle mutation happen
+                // afterwards so we never hold a borrow of `ctx.world.stations`
+                // at the same time as a call that needs the whole `ctx.world`
+                // (`next_cargo_packet_id`) or a borrow of `ctx.world.vehicles`.
+                let transferred = ctx.world.stations.get_mut(&station_id).and_then(|station| {
+                    station.goods.iter_mut().find_map(|goods| {
                         if goods.amount.0 > 0 {
                             let transfer = std::cmp::min(goods.amount.0, available_cap);
                             goods.amount.0 -= transfer;
-                            if let Some(vehicle) = ctx.world.vehicles.get_mut(&vehicle_id) {
-                                if let Some(e) = vehicle
-                                    .cargo
-                                    .iter_mut()
-                                    .find(|(c, _)| *c == goods.cargo_type)
-                                {
-                                    e.1 .0 += transfer;
-                                } else {
-                                    vehicle
-                                        .cargo
-                                        .push((goods.cargo_type, CargoAmount(transfer)));
-                                }
-                            }
-                            break;
+                            Some((goods.cargo_type, transfer))
+                        } else {
+                            None
+                        }
+                    })
+                });
+
+                if let Some((cargo_type, transfer)) = transferred {
+                    let packet_id = ctx.world.next_cargo_packet_id();
+                    if let Some(vehicle) = ctx.world.vehicles.get_mut(&vehicle_id) {
+                        vehicle
+                            .packets
+                            .push(transport_world::cargo_packet::CargoPacket::new(
+                                packet_id, cargo_type, transfer, station_id, ctx.tick,
+                            ));
+                        if let Some(e) = vehicle.cargo.iter_mut().find(|(c, _)| *c == cargo_type) {
+                            e.1 .0 += transfer;
+                        } else {
+                            vehicle.cargo.push((cargo_type, CargoAmount(transfer)));
                         }
                     }
                 }

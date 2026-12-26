@@ -14,6 +14,9 @@ pub struct PeopleDriver {
     pub peeps: BTreeMap<PersonID, Peep>,
     pub turnstiles: BTreeMap<StationID, StationTurnstile>,
     pub manifests: BTreeMap<VehicleID, VehicleManifest>,
+    scratch_alighting: Vec<PersonID>,
+    scratch_admitted: Vec<PersonID>,
+    scratch_unadmitted: Vec<PersonID>,
 }
 
 impl PeopleDriver {
@@ -22,6 +25,9 @@ impl PeopleDriver {
             peeps: BTreeMap::new(),
             turnstiles: BTreeMap::new(),
             manifests: BTreeMap::new(),
+            scratch_alighting: Vec::with_capacity(32),
+            scratch_admitted: Vec::with_capacity(32),
+            scratch_unadmitted: Vec::with_capacity(32),
         }
     }
 
@@ -121,39 +127,58 @@ impl SubsystemDriver for PeopleDriver {
                 .or_insert_with(|| VehicleManifest::new(vehicle_id, 30));
 
             // Step A: Alight passengers whose destination is this station
-            let mut alighting_passengers = Vec::new();
+            self.scratch_alighting.clear();
             for &p_id in &manifest.passengers {
                 if let Some(peep) = self.peeps.get(&p_id) {
                     if peep.destination_station == station_id {
-                        alighting_passengers.push(p_id);
+                        self.scratch_alighting.push(p_id);
                     }
                 }
             }
 
-            for p_id in alighting_passengers {
+            for &p_id in &self.scratch_alighting {
                 manifest.remove_passenger(p_id);
                 if let Some(peep) = self.peeps.get_mut(&p_id) {
                     peep.current_tile = pos;
-                    peep.state = PeepState::Completed;
+                    if peep.current_leg + 1 < peep.journey_legs.len() {
+                        peep.current_leg += 1;
+                        peep.destination_station = peep.journey_legs[peep.current_leg];
+                        peep.state = PeepState::InStationQueue { station_id };
+                    } else {
+                        peep.state = PeepState::Completed;
+                    }
                 }
             }
 
             // Step B: If vehicle is loading, board waiting passengers through turnstile
             if is_loading {
                 let fare = self.turnstiles.get(&station_id).map(|t| t.ticket_fare).unwrap_or(Money(0));
-                let mut admitted = Vec::new();
+                self.scratch_admitted.clear();
+                self.scratch_unadmitted.clear();
 
                 if let Some(turnstile) = self.turnstiles.get_mut(&station_id) {
                     while manifest.available_seats() > 0 && turnstile.queue_len() > 0 {
                         if let Some(candidate_id) = turnstile.pop_front() {
-                            admitted.push(candidate_id);
-                            manifest.add_passenger(candidate_id);
+                            let can_afford = self
+                                .peeps
+                                .get(&candidate_id)
+                                .map(|p| p.wallet >= fare)
+                                .unwrap_or(false);
+                            if can_afford {
+                                self.scratch_admitted.push(candidate_id);
+                                manifest.add_passenger(candidate_id);
+                            } else {
+                                self.scratch_unadmitted.push(candidate_id);
+                            }
                         }
+                    }
+                    for &rejected in &self.scratch_unadmitted {
+                        turnstile.enqueue(rejected);
                     }
                 }
 
                 // Stage fare revenue and update admitted peeps
-                for p_id in admitted {
+                for &p_id in &self.scratch_admitted {
                     if let Some(peep) = self.peeps.get_mut(&p_id) {
                         peep.wallet = peep.wallet.saturating_sub(fare);
                         peep.fare_paid = peep.fare_paid.saturating_add(fare);

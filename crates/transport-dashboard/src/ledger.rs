@@ -12,6 +12,7 @@ pub enum FinancialCategory {
     VehicleRunning,
     StationConstruction,
     Demolition,
+    InfrastructureMaintenance,
     LoanInterest,
 }
 
@@ -99,6 +100,9 @@ impl CompanyLedger {
                 self.current_tick.cost_construction += amount
             }
             FinancialCategory::Demolition => self.current_tick.cost_maintenance += amount,
+            FinancialCategory::InfrastructureMaintenance => {
+                self.current_tick.cost_maintenance += amount
+            }
             FinancialCategory::LoanInterest => self.current_tick.cost_interest += amount,
         }
     }

@@ -1,21 +1,40 @@
 {
   "project": "openttd-rust",
+  "active_phase": null,
   "active_task": null,
-  "updated_at": "2026-09-11",
+  "updated_at": "2026-09-13",
   "baseline": {
-    "crates_count": 12,
+    "crates_count": 14,
     "cargo_check": "clean (0 errors, 0 warnings)",
-    "cargo_test": "78 passed, 0 failures, 100% pass rate",
+    "cargo_clippy": "clean (--workspace --locked --all-targets -- -D warnings)",
+    "cargo_test": "275 passed, 0 failures, 100% pass rate",
+    "cargo_fmt": "dirty (pre-existing, not enforced by CI)",
+    "lean_lake_build": "clean (19 jobs, Transport + 16 Transport.* modules; verified by tools/check_lean_coverage.py)",
     "graph_indexed": true,
-    "graph_persisted": ".codebase-memory/graph.db.zst"
+    "graph_persisted": ".codebase-memory/graph.db.zst",
+    "graph_nodes": 3223,
+    "graph_edges": 15441,
+    "graph_indexed_at": "2026-09-13"
   },
   "tasks": {
+    "task_00_oracle": {
+      "name": "C++ reference oracle, baseset extraction and canonical trace capture",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [],
+      "target_crates": [
+        "tools",
+        "assets"
+      ]
+    },
     "task_01_commands": {
       "name": "Commands and observable failures",
       "card": "memory/tasks/01_commands.md",
       "status": "completed",
       "blocked_reason": null,
-      "prerequisites": [],
+      "prerequisites": [
+        "task_00_oracle"
+      ],
       "target_crates": [
         "transport-sim",
         "transport-api"
@@ -47,26 +66,64 @@
         "transport-types"
       ]
     },
-    "task_04_snapshots": {
-      "name": "Recoverable snapshots",
-      "card": "memory/tasks/04_snapshots.md",
+    "task_01_world_render": {
+      "name": "OpenTTD 3D projection, 19 slopes, and topological DAG sorter",
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
         "task_03_validation"
       ],
       "target_crates": [
-        "transport-orm",
+        "transport-render",
+        "transport-world-render"
+      ]
+    },
+    "task_02_station_goods": {
+      "name": "Station GoodsEntry, multi-tier cargo acceptance & waiting queues",
+      "card": "memory/tasks/02_station_goods.md",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_01_world_render"
+      ],
+      "target_crates": [
+        "transport-world",
         "transport-sim"
       ]
     },
-    "task_05_transport_slice": {
+    "task_02_order_execution": {
+      "name": "Shared order lists, station destinations & deterministic execution",
+      "card": "memory/tasks/02_order_execution.md",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_02_station_goods"
+      ],
+      "target_crates": [
+        "transport-sim",
+        "transport-types"
+      ]
+    },
+    "task_02_cargo_conservation": {
+      "name": "CargoPacket split/merge & zero-leakage capacity conservation",
+      "card": "memory/tasks/02_cargo_conservation.md",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_02_order_execution"
+      ],
+      "target_crates": [
+        "transport-sim",
+        "transport-world"
+      ]
+    },
+    "task_03_transport_slice": {
       "name": "One working transport slice",
       "card": "memory/tasks/05_transport_slice.md",
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
-        "task_04_snapshots"
+        "task_02_cargo_conservation"
       ],
       "target_crates": [
         "transport-world",
@@ -74,13 +131,105 @@
         "transport-people"
       ]
     },
-    "task_06_optimization": {
-      "name": "Measure and optimize",
+    "task_03_water_a_star": {
+      "name": "Deterministic A* water pathfinding with turn cost penalties",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_03_transport_slice"
+      ],
+      "target_crates": [
+        "transport-sim"
+      ]
+    },
+    "task_04_people_journeys": {
+      "name": "Persistent person identities, multi-leg journeys & turnstiles",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_03_water_a_star"
+      ],
+      "target_crates": [
+        "transport-people"
+      ]
+    },
+    "task_04_host_auth": {
+      "name": "Grasida host authorization and manifest invariants",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_04_people_journeys"
+      ],
+      "target_crates": [
+        "transport-people",
+        "transport-sim"
+      ]
+    },
+    "task_05_snapshots": {
+      "name": "Recoverable snapshots",
+      "card": "memory/tasks/04_snapshots.md",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_04_host_auth"
+      ],
+      "target_crates": [
+        "transport-orm",
+        "transport-sim"
+      ]
+    },
+    "task_05_api_hardening": {
+      "name": "Wait-free command ingress bus and projection event stream",
+      "card": "memory/tasks/05_api_hardening.md",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_05_snapshots"
+      ],
+      "target_crates": [
+        "transport-api"
+      ]
+    },
+    "task_06_tools_catchment": {
+      "name": "Interaction controller, catchment overlays & ghost previews",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_05_api_hardening"
+      ],
+      "target_crates": [
+        "transport-tools"
+      ]
+    },
+    "task_06_scenario_engine": {
+      "name": "Procedural integer map generator and scenario objectives",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_06_tools_catchment"
+      ],
+      "target_crates": [
+        "transport-scenario"
+      ]
+    },
+    "task_06_telemetry_dashboard": {
+      "name": "Hierarchical RRD ring buffer & financial sparklines",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_06_scenario_engine"
+      ],
+      "target_crates": [
+        "transport-dashboard"
+      ]
+    },
+    "task_07_optimization": {
+      "name": "Measure and optimize zero-allocation hot path",
       "card": "memory/tasks/06_optimization.md",
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
-        "task_05_transport_slice"
+        "task_06_telemetry_dashboard"
       ],
       "target_crates": [
         "transport-world",
@@ -93,67 +242,164 @@
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
-        "task_06_optimization"
+        "task_07_optimization"
       ],
       "target_crates": [
         "all"
       ]
     },
-    "task_08_presentation": {
-      "name": "Agnostic presentation and rendering layer",
+    "task_07_formal_proofs": {
+      "name": "Complete 16/16 Lean 4 formal proof targets",
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
         "task_07_gates"
       ],
       "target_crates": [
-        "transport-render"
+        "lean"
       ]
     },
-    "task_09_tools": {
-      "name": "Agnostic interaction controller and dry-run validator",
+    "task_h2_rail_network": {
+      "name": "Rail networks, PBS signaling, train physics and rail commands (Horizon 2)",
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
-        "task_08_presentation"
+        "task_07_formal_proofs"
       ],
       "target_crates": [
-        "transport-tools"
+        "transport-types",
+        "transport-world",
+        "transport-sim"
       ]
     },
-    "task_10_scenario": {
-      "name": "Procedural map generator and scenario engine",
+    "task_h2_rail_render": {
+      "name": "Rail track and signal sprite rendering with tile dispatcher",
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
-        "task_09_tools"
+        "task_h2_rail_network"
       ],
       "target_crates": [
-        "transport-scenario"
+        "transport-world-render"
       ]
     },
-    "task_11_dashboard": {
-      "name": "Hierarchical telemetry and financial ledger",
+    "task_h2_web_ai": {
+      "name": "Rail scene rendering in wasm, interactive web builder, terminal demo, autonomous AI competitor",
       "status": "completed",
       "blocked_reason": null,
       "prerequisites": [
-        "task_10_scenario"
+        "task_h2_rail_render"
       ],
       "target_crates": [
-        "transport-dashboard"
-      ]
-    },
-    "task_12_cli_wasm": {
-      "name": "Interactive CLI runner and WebAssembly canvas host",
-      "status": "completed",
-      "blocked_reason": null,
-      "prerequisites": [
-        "task_11_dashboard"
-      ],
-      "target_crates": [
+        "transport-wasm",
         "transport-cli",
+        "transport-sim"
+      ]
+    },
+    "task_h2_industry": {
+      "name": "Towns, industries and resource supply chains with formal proofs",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h2_web_ai"
+      ],
+      "target_crates": [
+        "transport-world",
+        "transport-sim"
+      ]
+    },
+    "task_h3_road": {
+      "name": "Road topology (RoadBits), bus/truck consists, road stops and deterministic road A*",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h2_industry"
+      ],
+      "target_crates": [
+        "transport-types",
+        "transport-world",
+        "transport-sim"
+      ]
+    },
+    "task_h3_bridge_tunnel": {
+      "name": "Bridge spans, ramps, tunnel portals with clearance and slope validation",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h3_road"
+      ],
+      "target_crates": [
+        "transport-types",
+        "transport-world",
+        "transport-sim"
+      ]
+    },
+    "task_h3_aviation": {
+      "name": "Airport classes (small/city/metro), runway layouts and aircraft purchase",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h3_bridge_tunnel"
+      ],
+      "target_crates": [
+        "transport-types",
+        "transport-world",
+        "transport-sim"
+      ]
+    },
+    "task_h3_render_tiles": {
+      "name": "Road, airport, bridge/tunnel and industry tile renderers plus web build tools",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h3_aviation"
+      ],
+      "target_crates": [
+        "transport-world-render",
         "transport-wasm"
       ]
+    },
+    "task_h3_lean_coverage": {
+      "name": "Delete unbuilt legacy Lean modules and enforce lake coverage + sorry-free proofs in CI",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h3_render_tiles"
+      ],
+      "target_crates": [
+        "lean",
+        "tools",
+        "ci"
+      ]
+    },
+    "task_h4_01_revenue_costs": {
+      "name": "Real delivery revenue, running costs, depreciation, infrastructure maintenance and construction costs, surfaced through the telemetry ledger (Horizon 4, P1)",
+      "card": "memory/tasks/h4_01_revenue_costs.md",
+      "status": "completed",
+      "blocked_reason": null,
+      "prerequisites": [
+        "task_h3_lean_coverage"
+      ],
+      "target_crates": [
+        "transport-economy",
+        "transport-sim",
+        "transport-world",
+        "transport-api"
+      ]
     }
-  }
+  },
+  "known_gaps": [
+    "`cargo fmt --all --check` reports pre-existing diffs (e.g. crates/transport-api/examples/terminal_sim.rs); CI does not run fmt.",
+    "web/pkg is a committed build artifact and nothing checks it is current: until 2026-12-26 it lacked every airport/bridge/tunnel function. Rebuild with cargo build --release --target wasm32-unknown-unknown -p transport-wasm, then wasm-bindgen --target web using the CLI version pinned in Cargo.lock (0.2.123).",
+    "ARCHITECTURE: two pairs of duplicated implementations remain. (1) Two tick loops - Simulator::tick() (transport-cli, transport-wasm, most tests) and the DCM Microkernel + drivers (transport-api, transport-orm, AI tests); Simulator::tick() does NOT run the kernel drivers. (2) Cargo transfer in both LogisticsDriver and Simulator::handle_cargo_transfer. Command dispatch was unified 2026-12-26: World::execute_command (transport-sim/src/commands.rs) is the only implementation and checks the capability token.",
+    "transport-orm journal replay covers client commands and staged intents, through the same code as live commits. State that drivers mutate directly (order progress, cargo moved by LogisticsDriver) is not journaled, so recovery restores it only as of the last snapshot. Full equivalence needs re-execution of ticks from journaled commands.",
+    "Vehicles in snapshots written before 2026-09-13 deserialize purchase_price/running_cost_basis as 0; the accessors fall back to the world.engines lookup, so legacy Ships and RoadVehicles price correctly but legacy Trains and Aircraft keep their pre-fix numbers (zero resale, Money(1) running cost) for that vehicle's lifetime. A load-time migration belongs with P2 valuation work.",
+    "RoadVehicle purchase price still sources from world.engines by caller-supplied engine_id rather than the concrete RoadVehicleDef - same bug class as the aircraft/train mispricing fixed in P1, currently harmless because the values match.",
+    "Train model selection is unreachable: only default_steam is ever built through any command path, so diesel and electric economics are untested.",
+    "StationConstruction is never recorded in the transport-cli ledger - transport-cli has no live command-dispatch channel (command_queue is dead code), so the CLI's printed net figure understates costs for any run that builds infrastructure.",
+    "The Lean proofs in lean/src/Transport/Payment.lean are a hand-written mirror of transport-economy, not extracted from it. Six decide-proved theorems pin one exact value per transit-decay bucket plus the penalty clamp as a drift tripwire, but a change to the division ORDER in payment.rs would not be caught.",
+    "PLAN.md phases 0-6 and specs/003 are fully consumed; Horizon 4 P1 is complete and specced in docs/superpowers/specs/2026-09-13-horizon-4-economy-design.md. P2 (company finance lifecycle: calendar, loans, interest, statements, insolvency) is the next work package.",
+    "BuildStation still accepts tiles occupied by an unowned industry or house and overwrites them; test_industry_supply_chain depends on a dock overlapping its mine.",
+    "Rejected API commands are dropped silently: ApiSubsystemDriver has a typed CommandFailure but no event to publish it."
+  ]
 }

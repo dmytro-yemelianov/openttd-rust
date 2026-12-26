@@ -5,26 +5,39 @@
 //! - Command processing
 //! - Simulation ticks (movement, loading/unloading, economy, etc.)
 
+pub mod cargo;
+mod commands;
 pub mod drivers;
 pub mod kernel;
 pub mod oracle;
+pub mod revenue;
+pub mod running_costs;
 pub mod solvers;
 
+pub use cargo::*;
 pub use drivers::*;
 pub use kernel::*;
 pub use oracle::*;
+pub use revenue::{cargo_delivery_revenue, manhattan_distance};
+pub use running_costs::periodic_running_costs;
 pub use solvers::*;
 
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use transport_types::enum_::{OrderType, VehicleState};
 use transport_types::unit::{CargoAmount, Money, Ticks};
 use transport_types::{
-    BuildingID, CargoType, CompanyID, EngineID, OrderIndex, OrderListID, StationID, TileIndex,
-    TownID, VehicleID,
+    BridgeID, BuildingID, CapabilityToken, CargoType, CompanyID, EngineID, IndustryID, OrderIndex, OrderListID,
+    RoadBits, RoadStopType, RoadType, StationID, TileIndex, TownID, TunnelID, VehicleID,
 };
 use transport_world::map::{Map, MapSize};
-use transport_world::{definitions::*, entities::*, town::*};
+use transport_world::{definitions::*, entities::*, industry::*, road::*, town::*};
+
+/// Simulation tick duration of a standard economic accounting month
+pub const TICKS_PER_MONTH: u32 = 100;
+
+/// Most cargo units any vehicle carries, whichever path loads it
+pub const VEHICLE_CARGO_CAPACITY: u32 = 50;
 
 /// Command queue entry for the simulation agentic loop
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,8 +70,14 @@ pub enum CommandSuccess {
     CompanyCreated(CompanyID),
     StationBuilt(StationID),
     VehiclePurchased(VehicleID),
+    VehicleSold {
+        vehicle_id: VehicleID,
+        proceeds: Money,
+    },
     OrderListCreated(OrderListID),
     OrderAdded,
+    OrderDeleted,
+    OrderListCloned(OrderListID),
     CargoLoaded {
         transferred: transport_types::unit::CargoAmount,
     },
@@ -66,25 +85,86 @@ pub enum CommandSuccess {
         transferred: transport_types::unit::CargoAmount,
         revenue: Money,
     },
+    RailBuilt {
+        tile: TileIndex,
+        track: transport_types::Track,
+    },
+    RailRemoved {
+        tile: TileIndex,
+        track: transport_types::Track,
+    },
+    SignalBuilt {
+        tile: TileIndex,
+        signal: transport_types::SignalType,
+    },
+    WagonAttached(VehicleID),
+    RoadBuilt {
+        tile: TileIndex,
+        road_bits: RoadBits,
+    },
+    RoadRemoved {
+        tile: TileIndex,
+        road_bits: RoadBits,
+    },
+    RoadStopBuilt {
+        tile: TileIndex,
+        station_id: StationID,
+        stop_type: RoadStopType,
+    },
+    BridgeBuilt {
+        bridge_id: transport_types::BridgeID,
+        length: u16,
+    },
+    BridgeRemoved {
+        bridge_id: transport_types::BridgeID,
+    },
+    TunnelBuilt {
+        tunnel_id: transport_types::TunnelID,
+        length: u16,
+    },
+    TunnelRemoved {
+        tunnel_id: transport_types::TunnelID,
+    },
+    AirportBuilt {
+        airport_id: transport_types::AirportID,
+        station_id: StationID,
+    },
+    AirportRemoved {
+        airport_id: transport_types::AirportID,
+    },
+    AircraftPurchased(VehicleID),
     Done,
 }
 
 /// A strongly-typed failure outcome of command processing
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub enum CommandFailure {
+    /// The capability token may not issue this command
+    Unauthorized(CapabilityToken),
+    /// The target belongs to this other company
+    NotOwner(CompanyID),
     Unsupported(String),
     CompanyIdExhausted,
     StationIdExhausted,
     VehicleIdExhausted,
     OrderListIdExhausted,
+    BridgeIdExhausted,
+    TunnelIdExhausted,
+    AirportIdExhausted,
     CompanyNotFound(CompanyID),
     StationNotFound(StationID),
     VehicleNotFound(VehicleID),
+    AirportNotFound(transport_types::AirportID),
     OrderListNotFound(OrderListID),
+    OrderIndexOutOfBounds { index: OrderIndex, count: u16 },
     InsufficientFunds { required: Money, available: Money },
     OutOfBounds(TileIndex),
     TileOccupied(TileIndex),
     InvalidPlacement(String),
+    IncompatibleAircraft {
+        aircraft: transport_types::AircraftType,
+        airport: transport_types::AirportType,
+    },
     CapacityExceeded,
     NoCargoAvailable,
 }
@@ -130,27 +210,56 @@ pub struct CommandOutcome {
 /// The main world state of the simulation
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct World {
+    // Entity maps are ordered: iterating them drives simulation outcomes.
     pub map: Map,
-    pub companies: HashMap<CompanyID, Company>,
-    pub vehicles: HashMap<VehicleID, Vehicle>,
-    pub stations: HashMap<StationID, Station>,
-    pub engines: HashMap<EngineID, Engine>,
-    pub cargo_types: HashMap<CargoType, Cargo>,
-    pub order_lists: HashMap<OrderListID, Vec<OrderType>>, // Simplified: list of order types
+    pub companies: BTreeMap<CompanyID, Company>,
+    pub vehicles: BTreeMap<VehicleID, Vehicle>,
+    pub stations: BTreeMap<StationID, Station>,
+    pub engines: BTreeMap<EngineID, Engine>,
+    pub cargo_types: BTreeMap<CargoType, Cargo>,
+    pub order_lists: BTreeMap<OrderListID, Vec<OrderType>>, // Simplified: list of order types
     pub current_company_id: CompanyID,
     pub tick: Ticks,
     pub money_scale: u32, // For inflation, etc.
-    pub towns: HashMap<TownID, Town>,
-    pub buildings: HashMap<BuildingID, Building>,
+    pub towns: BTreeMap<TownID, Town>,
+    pub buildings: BTreeMap<BuildingID, Building>,
+    #[serde(default)]
+    pub industries: BTreeMap<IndustryID, Industry>,
+    #[serde(default)]
+    pub train_consists: BTreeMap<VehicleID, transport_world::train::TrainConsist>,
+    #[serde(default)]
+    pub road_vehicles: BTreeMap<VehicleID, RoadVehicleConsist>,
     /// Derived spatial lookup mapping tile indices to station IDs
     #[serde(skip)]
     pub tile_to_station: HashMap<TileIndex, StationID>,
+    /// Derived spatial lookup mapping tile indices to industry IDs
+    #[serde(skip)]
+    pub tile_to_industry: HashMap<TileIndex, IndustryID>,
+    #[serde(default)]
+    pub bridges: BTreeMap<BridgeID, transport_world::BridgeSpan>,
+    #[serde(default)]
+    pub tunnels: BTreeMap<TunnelID, transport_world::Tunnel>,
+    /// Derived spatial lookup mapping tile indices to bridge IDs
+    #[serde(skip)]
+    pub tile_to_bridge: HashMap<TileIndex, BridgeID>,
+    /// Derived spatial lookup mapping tile indices to tunnel IDs
+    #[serde(skip)]
+    pub tile_to_tunnel: HashMap<TileIndex, TunnelID>,
+    #[serde(default)]
+    pub airports: BTreeMap<transport_types::AirportID, transport_world::Airport>,
+    #[serde(default)]
+    pub aircraft: BTreeMap<VehicleID, transport_world::AircraftConsist>,
+    /// Derived spatial lookup mapping tile indices to airport IDs
+    #[serde(skip)]
+    pub tile_to_airport: HashMap<TileIndex, transport_types::AirportID>,
+    #[serde(default)]
+    pub next_cargo_packet_id: transport_types::CargoPacketID,
     // TODO: more fields (economy, climate, etc.)
 }
 
 impl World {
     pub fn new(map_size: MapSize) -> Self {
-        let mut engines = HashMap::new();
+        let mut engines = BTreeMap::new();
         engines.insert(
             EngineID(1),
             Engine::new(
@@ -171,30 +280,109 @@ impl World {
                 None,
             ),
         );
-        let mut cargo_types = HashMap::new();
+        engines.insert(
+            EngineID(101),
+            Engine::new(
+                EngineID(101),
+                "MPS Regal Bus".to_string(),
+                transport_types::enum_::VehicleKind::RoadVehicle,
+                180,
+                35,
+                12,
+                transport_types::unit::Speed(70.0),
+                Money(4500),
+                Money(80),
+                vec![transport_types::enum_::CargoClass::Passenger],
+                1950,
+                None,
+            ),
+        );
+        engines.insert(
+            EngineID(102),
+            Engine::new(
+                EngineID(102),
+                "Thornycroft Coal Truck".to_string(),
+                transport_types::enum_::VehicleKind::RoadVehicle,
+                240,
+                25,
+                14,
+                transport_types::unit::Speed(65.0),
+                Money(5000),
+                Money(95),
+                vec![transport_types::enum_::CargoClass::Bulk],
+                1950,
+                None,
+            ),
+        );
+        engines.insert(
+            EngineID(103),
+            Engine::new(
+                EngineID(103),
+                "Leyland Box Truck".to_string(),
+                transport_types::enum_::VehicleKind::RoadVehicle,
+                250,
+                20,
+                13,
+                transport_types::unit::Speed(75.0),
+                Money(5200),
+                Money(90),
+                vec![transport_types::enum_::CargoClass::Bulk],
+                1955,
+                None,
+            ),
+        );
+        let mut cargo_types = BTreeMap::new();
+        cargo_types.insert(
+            CargoType(0),
+            Cargo::new(
+                CargoType(0),
+                "Passengers".to_string(),
+                transport_types::enum_::CargoClass::Passenger,
+            ),
+        );
         cargo_types.insert(
             CargoType(1),
             Cargo::new(
                 CargoType(1),
-                "Grain".to_string(),
+                "Coal".to_string(),
+                transport_types::enum_::CargoClass::Bulk,
+            ),
+        );
+        cargo_types.insert(
+            CargoType(4),
+            Cargo::new(
+                CargoType(4),
+                "Goods".to_string(),
                 transport_types::enum_::CargoClass::Bulk,
             ),
         );
 
         Self {
             map: Map::new(map_size),
-            companies: HashMap::new(),
-            vehicles: HashMap::new(),
-            stations: HashMap::new(),
+            companies: BTreeMap::new(),
+            vehicles: BTreeMap::new(),
+            train_consists: BTreeMap::new(),
+            road_vehicles: BTreeMap::new(),
+            stations: BTreeMap::new(),
             engines,
             cargo_types,
-            order_lists: HashMap::new(),
+            order_lists: BTreeMap::new(),
             current_company_id: CompanyID::INVALID, // Will be set when first company is created
             tick: Ticks(0),
             money_scale: 100, // 1.00 scale
-            towns: HashMap::new(),
-            buildings: HashMap::new(),
+            towns: BTreeMap::new(),
+            buildings: BTreeMap::new(),
+            industries: BTreeMap::new(),
+            bridges: BTreeMap::new(),
+            tunnels: BTreeMap::new(),
             tile_to_station: HashMap::new(),
+            tile_to_industry: HashMap::new(),
+            tile_to_bridge: HashMap::new(),
+            tile_to_tunnel: HashMap::new(),
+            airports: BTreeMap::new(),
+            aircraft: BTreeMap::new(),
+            tile_to_airport: HashMap::new(),
+            next_cargo_packet_id: transport_types::CargoPacketID(0),
         }
     }
 
@@ -218,7 +406,7 @@ impl World {
         self.stations.get(id)
     }
 
-    /// Rebuild derived spatial index mapping tiles to stations
+    /// Rebuild derived spatial index mapping tiles to stations, industries, bridges, and tunnels
     pub fn rebuild_derived_indexes(&mut self) {
         self.tile_to_station.clear();
         for (station_id, station) in &self.stations {
@@ -226,13 +414,254 @@ impl World {
                 self.tile_to_station.insert(*tile, *station_id);
             }
         }
+        self.tile_to_industry.clear();
+        for (industry_id, industry) in &self.industries {
+            for tile in industry.tiles() {
+                self.tile_to_industry.insert(tile, *industry_id);
+            }
+        }
+        self.tile_to_bridge.clear();
+        for (bridge_id, bridge) in &self.bridges {
+            for tile in bridge.all_tiles() {
+                self.tile_to_bridge.insert(tile, *bridge_id);
+            }
+        }
+        self.tile_to_tunnel.clear();
+        for (tunnel_id, tunnel) in &self.tunnels {
+            for tile in tunnel.all_tiles() {
+                self.tile_to_tunnel.insert(tile, *tunnel_id);
+            }
+        }
+        self.tile_to_airport.clear();
+        for (airport_id, airport) in &self.airports {
+            for tile in &airport.tiles {
+                self.tile_to_airport.insert(*tile, *airport_id);
+            }
+        }
     }
 
-    /// Get station at specific tile (using derived spatial lookup)
-    pub fn get_station_at_tile(&self, tile: &TileIndex) -> Option<&Station> {
-        self.tile_to_station
+    /// Get bridge at specific tile (using derived spatial lookup)
+    pub fn get_bridge_at_tile(&self, tile: &TileIndex) -> Option<&transport_world::BridgeSpan> {
+        self.tile_to_bridge
             .get(tile)
-            .and_then(|id| self.stations.get(id))
+            .and_then(|id| self.bridges.get(id))
+    }
+
+    /// Get tunnel at specific tile (using derived spatial lookup)
+    pub fn get_tunnel_at_tile(&self, tile: &TileIndex) -> Option<&transport_world::Tunnel> {
+        self.tile_to_tunnel
+            .get(tile)
+            .and_then(|id| self.tunnels.get(id))
+    }
+
+    /// Add an industry to the world and index its footprint tiles
+    pub fn add_industry(&mut self, industry: Industry) {
+        let id = industry.id;
+        let ind_type = industry.industry_type;
+        let loc = industry.location;
+        for tile in industry.tiles() {
+            self.tile_to_industry.insert(tile, id);
+            if let Some(t) = self.map.get_mut(tile) {
+                let dx = (tile.x.saturating_sub(loc.x)) as u8;
+                let dy = (tile.y.saturating_sub(loc.y)) as u8;
+                let info = transport_world::IndustryTileInfo::new(ind_type, dx, dy, Some(id));
+                t.base.kind = transport_types::enum_::TileKind::Industry;
+                t.extension.data = info.encode();
+            }
+        }
+        self.industries.insert(id, industry);
+    }
+
+    /// Get industry at specific tile (using derived spatial lookup)
+    pub fn get_industry_at_tile(&self, tile: &TileIndex) -> Option<&Industry> {
+        self.tile_to_industry
+            .get(tile)
+            .and_then(|id| self.industries.get(id))
+    }
+
+    /// Find all stations whose catchment (Chebyshev radius 3) overlaps the given industry footprint
+    pub fn stations_covering_industry(&self, industry: &Industry) -> Vec<StationID> {
+        let mut covering = Vec::new();
+        let ind_tiles = industry.tiles();
+        for (&sid, station) in &self.stations {
+            let mut overlaps = false;
+            for s_tile in &station.tiles {
+                for i_tile in &ind_tiles {
+                    let dx = (s_tile.x as i32 - i_tile.x as i32).abs();
+                    let dy = (s_tile.y as i32 - i_tile.y as i32).abs();
+                    if dx <= 3 && dy <= 3 {
+                        overlaps = true;
+                        break;
+                    }
+                }
+                if overlaps {
+                    break;
+                }
+            }
+            if overlaps {
+                covering.push(sid);
+            }
+        }
+        covering
+    }
+
+    /// Find all industries within catchment (Chebyshev radius 3) of the given station
+    pub fn industries_covered_by_station(&self, station: &Station) -> Vec<IndustryID> {
+        let mut covered = Vec::new();
+        for (&iid, industry) in &self.industries {
+            let ind_tiles = industry.tiles();
+            let mut overlaps = false;
+            for s_tile in &station.tiles {
+                for i_tile in &ind_tiles {
+                    let dx = (s_tile.x as i32 - i_tile.x as i32).abs();
+                    let dy = (s_tile.y as i32 - i_tile.y as i32).abs();
+                    if dx <= 3 && dy <= 3 {
+                        overlaps = true;
+                        break;
+                    }
+                }
+                if overlaps {
+                    break;
+                }
+            }
+            if overlaps {
+                covered.push(iid);
+            }
+        }
+        covered
+    }
+
+    /// Find all towns within catchment (Chebyshev radius 4) of the given station
+    pub fn towns_covered_by_station(&self, station: &Station) -> Vec<TownID> {
+        let mut covered = Vec::new();
+        for (&tid, town) in &self.towns {
+            let mut overlaps = false;
+            for s_tile in &station.tiles {
+                let dx = (s_tile.x as i32 - town.center.x as i32).abs();
+                let dy = (s_tile.y as i32 - town.center.y as i32).abs();
+                if dx <= 4 && dy <= 4 {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if overlaps {
+                covered.push(tid);
+            }
+        }
+        covered
+    }
+
+    /// Get station at specific tile (using derived spatial lookup or road stop metadata)
+    pub fn get_station_at_tile(&self, tile: &TileIndex) -> Option<&Station> {
+        if let Some(id) = self.tile_to_station.get(tile) {
+            return self.stations.get(id);
+        }
+        if let Some(road_info) = self.map.get_road_info(*tile) {
+            if let Some(sid) = road_info.station_id {
+                return self.stations.get(&sid);
+            }
+        }
+        None
+    }
+
+    /// Allocate the next cargo packet ID. Packets are ephemeral and bounded by
+    /// vehicle capacity, so exhaustion wraps to 0 rather than failing a
+    /// command; IDs are identity only and are never used as map keys.
+    pub fn next_cargo_packet_id(&mut self) -> transport_types::CargoPacketID {
+        let id = self.next_cargo_packet_id;
+        self.next_cargo_packet_id = transport_types::CargoPacketID(id.0.wrapping_add(1));
+        id
+    }
+
+    /// Generate the next VehicleID using checked arithmetic, derived from the
+    /// highest existing `VehicleID` rather than `self.vehicles.len()`.
+    ///
+    /// This lives on `World` (not `Simulator`) specifically so it is
+    /// reachable from anywhere holding a `&World` -- including
+    /// `KernelContext::world` in `ApiSubsystemDriver::execute_command`
+    /// (`transport-api`), not only `Simulator::process_command_unified`.
+    /// Both `Command::PurchaseVehicle` handlers must call this rather than
+    /// allocate by length: `Command::SellVehicle` (Task 5) removes vehicles
+    /// from `self.vehicles`, so a length-based scheme reuses an ID still
+    /// held by another live vehicle and silently overwrites it on the next
+    /// purchase.
+    pub fn next_vehicle_id_checked(&self) -> Result<VehicleID, CommandFailure> {
+        let max_id = self.vehicles.keys().map(|id| id.0).max();
+        let next_val = match max_id {
+            None => 0,
+            Some(v) => v.checked_add(1).ok_or(CommandFailure::VehicleIdExhausted)?,
+        };
+        if next_val == VehicleID::INVALID.0 {
+            return Err(CommandFailure::VehicleIdExhausted);
+        }
+        Ok(VehicleID(next_val))
+    }
+
+    /// Generate the next CompanyID using checked arithmetic.
+    /// Never returns CompanyID::INVALID and never overwrites an existing company.
+    ///
+    /// Lives on `World` for the same reason as `next_vehicle_id_checked`:
+    /// reachable from `KernelContext::world` in
+    /// `ApiSubsystemDriver::execute_command` (`transport-api`), which
+    /// otherwise had no way to reach the checked allocator and allocated
+    /// `CompanyID` from `self.companies.len() + 1` instead (Task 7d). No
+    /// command removes a `Company` today, but a future bankruptcy command
+    /// would reuse that same length-based hole `SellVehicle` opened for
+    /// `VehicleID`, so this is fixed proactively.
+    pub fn next_company_id_checked(&self) -> Result<CompanyID, CompanyIdExhausted> {
+        let max_id = self.companies.keys().map(|id| id.0).max();
+        let next_val = match max_id {
+            None => 0,
+            Some(v) => v.checked_add(1).ok_or(CompanyIdExhausted::Exhausted)?,
+        };
+        if next_val == CompanyID::INVALID.0 {
+            return Err(CompanyIdExhausted::Exhausted);
+        }
+        Ok(CompanyID(next_val))
+    }
+
+    /// Generate the next StationID using checked arithmetic, derived from the
+    /// highest existing `StationID` rather than `self.stations.len()`.
+    ///
+    /// Lives on `World` for the same reason as `next_vehicle_id_checked`:
+    /// reachable from `KernelContext::world` in
+    /// `ApiSubsystemDriver::execute_command` (`transport-api`), which
+    /// otherwise had no way to reach the checked allocator and allocated
+    /// `StationID` from `self.stations.len() + 1` instead (Task 7d,
+    /// CRITICAL: `Command::DemolishAirport` removes stations from this same
+    /// map, so that length-based scheme could collide with, and silently
+    /// overwrite via `insert`, a still-live station).
+    pub fn next_station_id_checked(&self) -> Result<StationID, CommandFailure> {
+        let max_id = self.stations.keys().map(|id| id.0).max();
+        let next_val = match max_id {
+            None => 0,
+            Some(v) => v.checked_add(1).ok_or(CommandFailure::StationIdExhausted)?,
+        };
+        if next_val == StationID::INVALID.0 {
+            return Err(CommandFailure::StationIdExhausted);
+        }
+        Ok(StationID(next_val))
+    }
+
+    /// Generate the next OrderListID using checked arithmetic.
+    ///
+    /// Lives on `World` for the same reason as `next_vehicle_id_checked`:
+    /// reachable from `KernelContext::world` in
+    /// `ApiSubsystemDriver::execute_command` (`transport-api`), which
+    /// otherwise had no way to reach the checked allocator and allocated
+    /// `OrderListID` from `self.order_lists.len() + 1` instead (Task 7d).
+    pub fn next_order_list_id_checked(&self) -> Result<OrderListID, CommandFailure> {
+        let max_id = self.order_lists.keys().map(|id| id.0).max();
+        let next_val = match max_id {
+            None => 0,
+            Some(v) => v
+                .checked_add(1)
+                .ok_or(CommandFailure::OrderListIdExhausted)?,
+        };
+        if next_val == OrderListID::INVALID.0 {
+            return Err(CommandFailure::OrderListIdExhausted);
+        }
+        Ok(OrderListID(next_val))
     }
 }
 
@@ -259,12 +688,26 @@ pub enum Command {
         position: TileIndex,
         order_list_id: OrderListID,
     },
+    /// Sell a vehicle back for its resale value
+    SellVehicle {
+        company_id: CompanyID,
+        vehicle_id: VehicleID,
+    },
     /// Create an order list
     CreateOrderList {},
     /// Add an order to an order list
     AddOrderToList {
         order_list_id: OrderListID,
         order: OrderType,
+    },
+    /// Delete an order from an order list
+    DeleteOrderFromList {
+        order_list_id: OrderListID,
+        order_index: OrderIndex,
+    },
+    /// Clone an existing order list
+    CloneOrderList {
+        source_id: OrderListID,
     },
     /// Load cargo at a station
     LoadCargo {
@@ -279,7 +722,94 @@ pub enum Command {
         station_id: StationID,
         cargo_type: CargoType,
         amount: transport_types::unit::CargoAmount,
-    }, // TODO: more commands (delete, modify, etc.)
+    },
+    /// Build rail track on a tile
+    BuildRail {
+        company_id: CompanyID,
+        tile: TileIndex,
+        track: transport_types::Track,
+        rail_type: transport_types::RailType,
+    },
+    /// Remove rail track from a tile
+    RemoveRail {
+        company_id: CompanyID,
+        tile: TileIndex,
+        track: transport_types::Track,
+    },
+    /// Build or configure a signal on a rail tile
+    BuildSignal {
+        company_id: CompanyID,
+        tile: TileIndex,
+        signal: transport_types::SignalType,
+        one_way: bool,
+    },
+    /// Attach a trailing wagon to an existing train consist
+    AttachWagon {
+        company_id: CompanyID,
+        vehicle_id: VehicleID,
+        wagon_def: transport_world::train::TrainWagonDef,
+    },
+    /// Build road network segments on a tile
+    BuildRoad {
+        company_id: CompanyID,
+        tile: TileIndex,
+        road_bits: RoadBits,
+        road_type: RoadType,
+    },
+    /// Remove road network segments from a tile
+    RemoveRoad {
+        company_id: CompanyID,
+        tile: TileIndex,
+        road_bits: RoadBits,
+    },
+    /// Build a multi-modal road stop (bus terminal or freight bay) on a road tile
+    BuildRoadStop {
+        company_id: CompanyID,
+        tile: TileIndex,
+        stop_type: RoadStopType,
+    },
+    /// Build an elevated bridge across water, valleys, or terrain
+    BuildBridge {
+        company_id: CompanyID,
+        start_tile: TileIndex,
+        end_tile: TileIndex,
+        transport_mode: transport_types::TransportMode,
+        bridge_type: transport_types::BridgeType,
+    },
+    /// Demolish an existing bridge
+    RemoveBridge {
+        company_id: CompanyID,
+        tile: TileIndex,
+    },
+    /// Build a subterranean tunnel through elevated terrain
+    BuildTunnel {
+        company_id: CompanyID,
+        start_tile: TileIndex,
+        end_tile: Option<TileIndex>,
+        transport_mode: transport_types::TransportMode,
+    },
+    /// Demolish an existing tunnel
+    RemoveTunnel {
+        company_id: CompanyID,
+        tile: TileIndex,
+    },
+    /// Build a multi-tile airport facility
+    BuildAirport {
+        company_id: CompanyID,
+        top_left: TileIndex,
+        airport_type: transport_types::AirportType,
+    },
+    /// Demolish an existing airport
+    DemolishAirport {
+        company_id: CompanyID,
+        airport_id: transport_types::AirportID,
+    },
+    /// Purchase an aircraft for an airport
+    PurchaseAircraft {
+        company_id: CompanyID,
+        airport_id: transport_types::AirportID,
+        aircraft_type: transport_types::AircraftType,
+    },
 }
 
 impl Command {
@@ -289,10 +819,27 @@ impl Command {
             Command::CreateCompany { .. } => "CreateCompany",
             Command::BuildStation { .. } => "BuildStation",
             Command::PurchaseVehicle { .. } => "PurchaseVehicle",
+            Command::SellVehicle { .. } => "SellVehicle",
             Command::CreateOrderList { .. } => "CreateOrderList",
             Command::AddOrderToList { .. } => "AddOrderToList",
+            Command::DeleteOrderFromList { .. } => "DeleteOrderFromList",
+            Command::CloneOrderList { .. } => "CloneOrderList",
             Command::LoadCargo { .. } => "LoadCargo",
             Command::UnloadCargo { .. } => "UnloadCargo",
+            Command::BuildRail { .. } => "BuildRail",
+            Command::RemoveRail { .. } => "RemoveRail",
+            Command::BuildSignal { .. } => "BuildSignal",
+            Command::AttachWagon { .. } => "AttachWagon",
+            Command::BuildRoad { .. } => "BuildRoad",
+            Command::RemoveRoad { .. } => "RemoveRoad",
+            Command::BuildRoadStop { .. } => "BuildRoadStop",
+            Command::BuildBridge { .. } => "BuildBridge",
+            Command::RemoveBridge { .. } => "RemoveBridge",
+            Command::BuildTunnel { .. } => "BuildTunnel",
+            Command::RemoveTunnel { .. } => "RemoveTunnel",
+            Command::BuildAirport { .. } => "BuildAirport",
+            Command::DemolishAirport { .. } => "DemolishAirport",
+            Command::PurchaseAircraft { .. } => "PurchaseAircraft",
         }
     }
 }
@@ -320,8 +867,12 @@ pub struct Simulator {
 
 impl Simulator {
     pub fn new(map_size: MapSize) -> Self {
+        Self::with_world(World::new(map_size))
+    }
+
+    pub fn with_world(world: World) -> Self {
         Self {
-            world: World::new(map_size),
+            world,
             command_queue: VecDeque::new(),
             next_submission_id: 0,
             outcomes: HashMap::new(),
@@ -422,340 +973,419 @@ impl Simulator {
 
         // Step 5: Advance tick counter
         self.world.advance_tick();
+
+        // Step 6: Charge periodic running costs, then process monthly
+        // industry and town economic cycles. Both are anchored to the same
+        // post-`advance_tick` period boundary (`tick > 0 && tick %
+        // TICKS_PER_MONTH == 0`) that the industry cycle already uses, so
+        // running costs land in step with the rest of the periodic economy
+        // rather than on some other arbitrary phase of the tick.
+        if self.world.tick.0 % TICKS_PER_MONTH == 0 {
+            self.charge_running_costs();
+            self.charge_infrastructure_maintenance();
+            self.process_monthly_industry_cycle();
+        }
     }
 
-    /// Unified command handler for both immediate and queued commands.
-    /// Unsupported commands and failed commands mutate ZERO world state.
+    /// Periodic running costs for every vehicle in the world.
+    ///
+    /// Delegates to the shared [`running_costs::periodic_running_costs`],
+    /// the single source of truth also used by `EconomyDriver::execute_phase`
+    /// (`drivers/economy.rs`, the other live tick path, run through
+    /// `Microkernel`): both call it with the *advanced* tick counter, so an
+    /// identical fleet is charged an identical TOTAL regardless of which
+    /// path ticks it, not merely the same amount per individual charge.
+    fn charge_running_costs(&mut self) {
+        for (company_id, amount) in running_costs::periodic_running_costs(&self.world, self.world.tick)
+        {
+            if let Some(company) = self.world.companies.get_mut(&company_id) {
+                company.money = company.money.saturating_sub(amount);
+            }
+        }
+    }
+
+    /// Periodic infrastructure maintenance for every company in the world.
+    ///
+    /// Task 6: delegates to the shared
+    /// [`running_costs::periodic_infrastructure_maintenance`], the single
+    /// source of truth also used by `EconomyDriver::execute_phase`
+    /// (`drivers/economy.rs`, the other live tick path, run through
+    /// `Microkernel`) -- the same shared-helper discipline
+    /// `charge_running_costs` above uses, so a company is billed an
+    /// identical TOTAL for what it owns regardless of which path ticks it.
+    fn charge_infrastructure_maintenance(&mut self) {
+        for (company_id, amount) in
+            running_costs::periodic_infrastructure_maintenance(&self.world, self.world.tick)
+        {
+            if let Some(company) = self.world.companies.get_mut(&company_id) {
+                company.money = company.money.saturating_sub(amount);
+            }
+        }
+    }
+
+    /// Unified command handler for both immediate and queued commands, run
+    /// with full authority. Failed commands mutate ZERO world state.
     pub fn process_command_unified(&mut self, command: &Command) -> CommandResult {
-        match command {
-            Command::CreateCompany { name, money, color } => match self.next_company_id_checked() {
-                Ok(id) => {
-                    let company = Company::new(id, name.clone(), *money, *color);
-                    self.world.companies.insert(id, company);
-                    if self.world.current_company_id == CompanyID::INVALID {
-                        self.world.current_company_id = id;
-                    }
-                    CommandResult::Success(CommandSuccess::CompanyCreated(id))
-                }
-                Err(CompanyIdExhausted::Exhausted) => {
-                    CommandResult::Failure(CommandFailure::CompanyIdExhausted)
-                }
-            },
-            Command::BuildStation {
-                company_id,
-                name,
-                tiles,
-            } => {
-                if !self.world.companies.contains_key(company_id) {
-                    return CommandResult::Failure(CommandFailure::CompanyNotFound(*company_id));
-                }
-                if tiles.is_empty() {
-                    return CommandResult::Failure(CommandFailure::InvalidPlacement(
-                        "Station must contain at least one tile".to_string(),
-                    ));
-                }
-                for t in tiles {
-                    if !self.world.map.size().is_valid_index(*t) {
-                        return CommandResult::Failure(CommandFailure::OutOfBounds(*t));
-                    }
-                    if self.world.tile_to_station.contains_key(t)
-                        || self.world.map.station_at(*t).is_some()
-                    {
-                        return CommandResult::Failure(CommandFailure::TileOccupied(*t));
-                    }
-                }
-                let cost = Money(1000 * tiles.len() as i64);
-                let company = match self.world.companies.get_mut(company_id) {
-                    Some(c) => c,
-                    None => {
-                        return CommandResult::Failure(CommandFailure::CompanyNotFound(
-                            *company_id,
-                        ))
-                    }
-                };
-                if company.money.0 < cost.0 {
-                    return CommandResult::Failure(CommandFailure::InsufficientFunds {
-                        required: cost,
-                        available: company.money,
-                    });
-                }
-                company.money = match company.money.sub_checked(cost) {
-                    Ok(m) => m,
-                    Err(_) => {
-                        return CommandResult::Failure(CommandFailure::InsufficientFunds {
-                            required: cost,
-                            available: company.money,
-                        })
-                    }
-                };
-                let station_id = match self.next_station_id_checked() {
-                    Ok(id) => id,
-                    Err(f) => return CommandResult::Failure(f),
-                };
-                let mut station = Station::new(station_id, name.clone(), tiles.clone());
-                station.company_id = Some(*company_id);
-                station.operator_rating = 100;
-                for cargo_id in self.world.cargo_types.keys() {
-                    station.goods.push(GoodsEntry::new(*cargo_id));
-                }
-                for t in tiles {
-                    let _ = self
-                        .world
-                        .map
-                        .set_station_at(*t, station_id, Some(*company_id));
-                    self.world.tile_to_station.insert(*t, station_id);
-                }
-                self.world.stations.insert(station_id, station);
-                CommandResult::Success(CommandSuccess::StationBuilt(station_id))
-            }
-            Command::PurchaseVehicle {
-                company_id,
-                engine_id,
-                kind,
-                position,
-                order_list_id,
-            } => {
-                if !self.world.companies.contains_key(company_id) {
-                    return CommandResult::Failure(CommandFailure::CompanyNotFound(*company_id));
-                }
-                if !self.world.order_lists.contains_key(order_list_id) {
-                    return CommandResult::Failure(CommandFailure::OrderListNotFound(
-                        *order_list_id,
-                    ));
-                }
-                if !self.world.map.size().is_valid_index(*position) {
-                    return CommandResult::Failure(CommandFailure::OutOfBounds(*position));
-                }
-                let cost = self
-                    .world
-                    .engines
-                    .get(engine_id)
-                    .map(|e| e.cost)
-                    .unwrap_or(Money(5000));
-                let company = match self.world.companies.get_mut(company_id) {
-                    Some(c) => c,
-                    None => {
-                        return CommandResult::Failure(CommandFailure::CompanyNotFound(
-                            *company_id,
-                        ))
-                    }
-                };
-                if company.money.0 < cost.0 {
-                    return CommandResult::Failure(CommandFailure::InsufficientFunds {
-                        required: cost,
-                        available: company.money,
-                    });
-                }
-                company.money = match company.money.sub_checked(cost) {
-                    Ok(m) => m,
-                    Err(_) => {
-                        return CommandResult::Failure(CommandFailure::InsufficientFunds {
-                            required: cost,
-                            available: company.money,
-                        })
-                    }
-                };
-                let vehicle_id = match self.next_vehicle_id_checked() {
-                    Ok(id) => id,
-                    Err(f) => return CommandResult::Failure(f),
-                };
-                let vehicle = Vehicle::new(
-                    vehicle_id,
-                    *company_id,
-                    *engine_id,
-                    *kind,
-                    *position,
-                    *order_list_id,
-                );
-                self.world.vehicles.insert(vehicle_id, vehicle);
-                CommandResult::Success(CommandSuccess::VehiclePurchased(vehicle_id))
-            }
-            Command::CreateOrderList {} => {
-                let id = match self.next_order_list_id_checked() {
-                    Ok(id) => id,
-                    Err(f) => return CommandResult::Failure(f),
-                };
-                self.world.order_lists.insert(id, Vec::new());
-                CommandResult::Success(CommandSuccess::OrderListCreated(id))
-            }
-            Command::AddOrderToList {
-                order_list_id,
-                order,
-            } => {
-                let list = match self.world.order_lists.get_mut(order_list_id) {
-                    Some(l) => l,
-                    None => {
-                        return CommandResult::Failure(CommandFailure::OrderListNotFound(
-                            *order_list_id,
-                        ))
-                    }
-                };
-                list.push(order.clone());
-                CommandResult::Success(CommandSuccess::OrderAdded)
-            }
-            Command::LoadCargo {
-                vehicle_id,
-                station_id,
-                cargo_type,
-                amount,
-            } => {
-                let vehicle = match self.world.vehicles.get_mut(vehicle_id) {
-                    Some(v) => v,
-                    None => {
-                        return CommandResult::Failure(CommandFailure::VehicleNotFound(*vehicle_id))
-                    }
-                };
-                let station = match self.world.stations.get_mut(station_id) {
-                    Some(s) => s,
-                    None => {
-                        return CommandResult::Failure(CommandFailure::StationNotFound(*station_id))
-                    }
-                };
-                if !station.tiles.contains(&vehicle.position) {
-                    return CommandResult::Failure(CommandFailure::InvalidPlacement(
-                        "Vehicle is not positioned at station".to_string(),
-                    ));
-                }
-                let goods = match station
-                    .goods
-                    .iter_mut()
-                    .find(|g| g.cargo_type == *cargo_type)
-                {
-                    Some(g) => g,
-                    None => return CommandResult::Failure(CommandFailure::NoCargoAvailable),
-                };
-                let transfer = std::cmp::min(goods.amount.0, amount.0);
-                if transfer == 0 {
-                    return CommandResult::Failure(CommandFailure::NoCargoAvailable);
-                }
-                goods.amount.0 -= transfer;
-                if let Some(entry) = vehicle.cargo.iter_mut().find(|(c, _)| *c == *cargo_type) {
-                    entry.1 .0 += transfer;
-                } else {
-                    vehicle.cargo.push((*cargo_type, CargoAmount(transfer)));
-                }
-                CommandResult::Success(CommandSuccess::CargoLoaded {
-                    transferred: CargoAmount(transfer),
-                })
-            }
-            Command::UnloadCargo {
-                vehicle_id,
-                station_id,
-                cargo_type,
-                amount,
-            } => {
-                let vehicle = match self.world.vehicles.get_mut(vehicle_id) {
-                    Some(v) => v,
-                    None => {
-                        return CommandResult::Failure(CommandFailure::VehicleNotFound(*vehicle_id))
-                    }
-                };
-                let station = match self.world.stations.get_mut(station_id) {
-                    Some(s) => s,
-                    None => {
-                        return CommandResult::Failure(CommandFailure::StationNotFound(*station_id))
-                    }
-                };
-                if !station.tiles.contains(&vehicle.position) {
-                    return CommandResult::Failure(CommandFailure::InvalidPlacement(
-                        "Vehicle is not positioned at station".to_string(),
-                    ));
-                }
-                let cargo_entry = match vehicle.cargo.iter_mut().find(|(c, _)| *c == *cargo_type) {
-                    Some(e) => e,
-                    None => return CommandResult::Failure(CommandFailure::NoCargoAvailable),
-                };
-                let transfer = std::cmp::min(cargo_entry.1 .0, amount.0);
-                if transfer == 0 {
-                    return CommandResult::Failure(CommandFailure::NoCargoAvailable);
-                }
-                cargo_entry.1 .0 -= transfer;
-                let company_id = vehicle.company_id;
-                if let Some(g) = station
-                    .goods
-                    .iter_mut()
-                    .find(|g| g.cargo_type == *cargo_type)
-                {
-                    g.delivered_since_last_visit.0 += transfer;
-                } else {
-                    let mut g = GoodsEntry::new(*cargo_type);
-                    g.delivered_since_last_visit = CargoAmount(transfer);
-                    station.goods.push(g);
-                }
-                let revenue = Money(transfer as i64 * 10);
-                if let Some(company) = self.world.companies.get_mut(&company_id) {
-                    company.money = company.money.saturating_add(revenue);
-                }
-                CommandResult::Success(CommandSuccess::CargoUnloaded {
-                    transferred: CargoAmount(transfer),
-                    revenue,
-                })
-            }
-        }
-    }
-
-    /// Generate the next CompanyID using checked arithmetic.
-    /// Never returns CompanyID::INVALID and never overwrites an existing company.
-    pub fn next_company_id_checked(&self) -> Result<CompanyID, CompanyIdExhausted> {
-        let max_id = self.world.companies.keys().map(|id| id.0).max();
-        let next_val = match max_id {
-            None => 0,
-            Some(v) => v.checked_add(1).ok_or(CompanyIdExhausted::Exhausted)?,
-        };
-        if next_val == CompanyID::INVALID.0 {
-            return Err(CompanyIdExhausted::Exhausted);
-        }
-        Ok(CompanyID(next_val))
-    }
-
-    /// Generate the next StationID using checked arithmetic.
-    pub fn next_station_id_checked(&self) -> Result<StationID, CommandFailure> {
-        let max_id = self.world.stations.keys().map(|id| id.0).max();
-        let next_val = match max_id {
-            None => 0,
-            Some(v) => v.checked_add(1).ok_or(CommandFailure::StationIdExhausted)?,
-        };
-        if next_val == StationID::INVALID.0 {
-            return Err(CommandFailure::StationIdExhausted);
-        }
-        Ok(StationID(next_val))
-    }
-
-    /// Generate the next VehicleID using checked arithmetic.
-    pub fn next_vehicle_id_checked(&self) -> Result<VehicleID, CommandFailure> {
-        let max_id = self.world.vehicles.keys().map(|id| id.0).max();
-        let next_val = match max_id {
-            None => 0,
-            Some(v) => v.checked_add(1).ok_or(CommandFailure::VehicleIdExhausted)?,
-        };
-        if next_val == VehicleID::INVALID.0 {
-            return Err(CommandFailure::VehicleIdExhausted);
-        }
-        Ok(VehicleID(next_val))
-    }
-
-    /// Generate the next OrderListID using checked arithmetic.
-    pub fn next_order_list_id_checked(&self) -> Result<OrderListID, CommandFailure> {
-        let max_id = self.world.order_lists.keys().map(|id| id.0).max();
-        let next_val = match max_id {
-            None => 0,
-            Some(v) => v
-                .checked_add(1)
-                .ok_or(CommandFailure::OrderListIdExhausted)?,
-        };
-        if next_val == OrderListID::INVALID.0 {
-            return Err(CommandFailure::OrderListIdExhausted);
-        }
-        Ok(OrderListID(next_val))
+        let sale_tick = self.world.tick;
+        self.world
+            .execute_command(command, CapabilityToken::System, sale_tick)
     }
 
     #[deprecated(note = "Use next_company_id_checked instead to avoid ID exhaustion issues")]
     pub fn next_company_id(&mut self) -> CompanyID {
-        self.next_company_id_checked().unwrap_or(CompanyID(0))
+        self.world.next_company_id_checked().unwrap_or(CompanyID(0))
+    }
+
+    /// Advance flight state machine for an aircraft vehicle
+    pub fn advance_aircraft_flight(&mut self, vehicle_id: VehicleID) {
+        let (orders_id, vehicle_pos, vehicle_state, current_order_opt) = {
+            let v = match self.world.vehicles.get(&vehicle_id) {
+                Some(v) => v,
+                None => return,
+            };
+            (v.orders, v.position, v.state, v.current_order)
+        };
+
+        let orders = match self.world.order_lists.get(&orders_id) {
+            Some(list) if !list.is_empty() => list.clone(),
+            _ => {
+                if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                    v.current_order = None;
+                    v.state = VehicleState::Idle;
+                }
+                return;
+            }
+        };
+
+        let orders_len = orders.len();
+        let current_idx = match current_order_opt {
+            Some(idx) if (idx.0 as usize) < orders_len => idx.0 as usize,
+            _ => {
+                if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                    v.current_order = Some(OrderIndex(0));
+                    v.state = VehicleState::Idle;
+                }
+                0
+            }
+        };
+
+        let order = &orders[current_idx];
+        let dest_station_id = match order {
+            OrderType::GoToStation { station_id, .. } => *station_id,
+            OrderType::WaitTime(ticks) => {
+                let (next_order, next_state) = match vehicle_state {
+                    VehicleState::Waiting(rem) => {
+                        if rem <= 1 {
+                            (Some(OrderIndex(((current_idx + 1) % orders_len) as u16)), VehicleState::Idle)
+                        } else {
+                            (current_order_opt, VehicleState::Waiting(rem - 1))
+                        }
+                    }
+                    _ => {
+                        if *ticks <= 1 {
+                            (Some(OrderIndex(((current_idx + 1) % orders_len) as u16)), VehicleState::Idle)
+                        } else {
+                            (current_order_opt, VehicleState::Waiting(*ticks - 1))
+                        }
+                    }
+                };
+                if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                    v.current_order = next_order;
+                    v.state = next_state;
+                }
+                return;
+            }
+            _ => return,
+        };
+
+        let dest_airport_id = self
+            .world
+            .airports
+            .iter()
+            .find(|(_, a)| a.station_id == dest_station_id)
+            .map(|(id, _)| *id);
+
+        let dest_apt = match dest_airport_id.and_then(|id| self.world.airports.get(&id).cloned()) {
+            Some(a) => a,
+            None => {
+                if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                    v.current_order = Some(OrderIndex(((current_idx + 1) % orders_len) as u16));
+                    v.state = VehicleState::Idle;
+                }
+                return;
+            }
+        };
+
+        let (is_vtol, flight_state) = {
+            let c = match self.world.aircraft.get_mut(&vehicle_id) {
+                Some(c) => c,
+                None => return,
+            };
+            c.destination_airport = Some(dest_apt.id);
+            (
+                c.def.aircraft_type == transport_types::AircraftType::Helicopter,
+                c.flight_state,
+            )
+        };
+
+        match flight_state {
+            transport_types::AircraftFlightState::ParkedAtGate { gate_idx } => {
+                let is_at_dest = dest_apt.tiles.contains(&vehicle_pos);
+                if is_at_dest {
+                    if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                        v.current_order = Some(OrderIndex(((current_idx + 1) % orders_len) as u16));
+                        v.state = VehicleState::Loading;
+                    }
+                    if let Some(c) = self.world.aircraft.get_mut(&vehicle_id) {
+                        c.speed_kmh = 0;
+                        c.target_speed_kmh = 0;
+                    }
+                    return;
+                }
+
+                let dep_apt_id = self.world.tile_to_airport.get(&vehicle_pos).copied();
+                if let Some(dep_id) = dep_apt_id {
+                    let (can_depart, rw_slot) = {
+                        let dep_apt = self.world.airports.get_mut(&dep_id).unwrap();
+                        if is_vtol {
+                            dep_apt.release_gate(gate_idx as usize, vehicle_id);
+                            (true, None)
+                        } else if let Some(rw_idx) = dep_apt.find_available_runway() {
+                            dep_apt.reserve_runway(rw_idx, vehicle_id);
+                            dep_apt.release_gate(gate_idx as usize, vehicle_id);
+                            (true, Some(rw_idx as u8))
+                        } else {
+                            (false, None)
+                        }
+                    };
+
+                    if can_depart {
+                        let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                        c.assigned_gate = None;
+                        if is_vtol {
+                            c.altitude_z = 8;
+                            c.target_speed_kmh = c.def.max_speed_kmh;
+                            c.flight_state = transport_types::AircraftFlightState::Climbing { target_altitude: 32 };
+                        } else {
+                            c.assigned_runway = rw_slot;
+                            c.target_speed_kmh = 40;
+                            c.flight_state = transport_types::AircraftFlightState::TaxiingToRunway {
+                                target_runway: rw_slot.unwrap_or(0),
+                            };
+                        }
+                        if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                            v.state = VehicleState::Traveling;
+                        }
+                    } else if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                        v.state = VehicleState::Waiting(1);
+                    }
+                }
+            }
+            transport_types::AircraftFlightState::TaxiingToRunway { target_runway } => {
+                let dep_apt_id = self.world.tile_to_airport.get(&vehicle_pos).copied();
+                if let Some(dep_id) = dep_apt_id {
+                    let threshold = self.world.airports.get(&dep_id).and_then(|a| a.runway_threshold(target_runway as usize));
+                    if let Some(thresh) = threshold {
+                        if vehicle_pos == thresh {
+                            let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                            c.target_speed_kmh = c.def.max_speed_kmh / 2;
+                            c.flight_state = transport_types::AircraftFlightState::TakeoffRun { runway_idx: target_runway };
+                        } else {
+                            let next = step_towards(vehicle_pos, thresh, &self.world.map);
+                            if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                                v.position = next;
+                            }
+                        }
+                    }
+                }
+            }
+            transport_types::AircraftFlightState::TakeoffRun { runway_idx } => {
+                let dep_apt_id = self.world.tile_to_airport.get(&vehicle_pos).copied();
+                if let Some(dep_id) = dep_apt_id {
+                    let end_pos = self.world.airports.get(&dep_id).and_then(|a| a.runway_end(runway_idx as usize));
+                    if let Some(end) = end_pos {
+                        let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                        c.step_speed(0.033);
+                        if vehicle_pos == end {
+                            let dep_apt = self.world.airports.get_mut(&dep_id).unwrap();
+                            dep_apt.release_runway(runway_idx as usize, vehicle_id);
+                            let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                            c.assigned_runway = None;
+                            c.altitude_z = 10;
+                            c.target_speed_kmh = c.def.max_speed_kmh;
+                            c.flight_state = transport_types::AircraftFlightState::Climbing { target_altitude: 48 };
+                        } else {
+                            let next = step_towards(vehicle_pos, end, &self.world.map);
+                            if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                                v.position = next;
+                            }
+                        }
+                    }
+                }
+            }
+            transport_types::AircraftFlightState::Climbing { target_altitude } => {
+                let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                c.step_speed(0.033);
+                c.altitude_z = (c.altitude_z + 8).min(target_altitude);
+                let next = step_towards(vehicle_pos, dest_apt.top_left, &self.world.map);
+                if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                    v.position = next;
+                }
+                if c.altitude_z >= target_altitude {
+                    c.flight_state = transport_types::AircraftFlightState::Cruising { altitude: target_altitude };
+                }
+            }
+            transport_types::AircraftFlightState::Cruising { altitude: _ } => {
+                let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                c.step_speed(0.033);
+                let dist = (vehicle_pos.x as i32 - dest_apt.top_left.x as i32).abs().max(
+                    (vehicle_pos.y as i32 - dest_apt.top_left.y as i32).abs()
+                );
+                if dist <= 3 {
+                    if is_vtol {
+                        c.flight_state = transport_types::AircraftFlightState::DescentApproach { target_runway: 0 };
+                        c.target_speed_kmh = 60;
+                    } else {
+                        let dest_apt_mut = self.world.airports.get_mut(&dest_apt.id).unwrap();
+                        if let Some(rw_idx) = dest_apt_mut.find_available_runway() {
+                            dest_apt_mut.reserve_runway(rw_idx, vehicle_id);
+                            let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                            c.assigned_runway = Some(rw_idx as u8);
+                            c.target_speed_kmh = c.def.max_speed_kmh / 3;
+                            c.flight_state = transport_types::AircraftFlightState::DescentApproach {
+                                target_runway: rw_idx as u8,
+                            };
+                        } else {
+                            let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                            c.altitude_z = 32;
+                            c.flight_state = transport_types::AircraftFlightState::HoldingPattern {
+                                altitude: 32,
+                                orbits: 1,
+                            };
+                        }
+                    }
+                } else {
+                    let next = step_towards(vehicle_pos, dest_apt.top_left, &self.world.map);
+                    if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                        v.position = next;
+                    }
+                }
+            }
+            transport_types::AircraftFlightState::HoldingPattern { altitude: _, orbits } => {
+                let dest_apt_mut = self.world.airports.get_mut(&dest_apt.id).unwrap();
+                if let Some(rw_idx) = dest_apt_mut.find_available_runway() {
+                    dest_apt_mut.reserve_runway(rw_idx, vehicle_id);
+                    let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                    c.assigned_runway = Some(rw_idx as u8);
+                    c.target_speed_kmh = c.def.max_speed_kmh / 3;
+                    c.flight_state = transport_types::AircraftFlightState::DescentApproach {
+                        target_runway: rw_idx as u8,
+                    };
+                } else {
+                    let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                    c.flight_state = transport_types::AircraftFlightState::HoldingPattern {
+                        altitude: 32,
+                        orbits: orbits.saturating_add(1),
+                    };
+                }
+            }
+            transport_types::AircraftFlightState::DescentApproach { target_runway } => {
+                let target_pos = if is_vtol {
+                    dest_apt.gate_tile(0).unwrap_or(dest_apt.top_left)
+                } else {
+                    dest_apt.runway_threshold(target_runway as usize).unwrap_or(dest_apt.top_left)
+                };
+
+                let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                c.step_speed(0.033);
+                c.altitude_z = c.altitude_z.saturating_sub(8);
+                let next = step_towards(vehicle_pos, target_pos, &self.world.map);
+                if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                    v.position = next;
+                }
+
+                if next == target_pos && c.altitude_z == 0 {
+                    if is_vtol {
+                        let dest_apt_mut = self.world.airports.get_mut(&dest_apt.id).unwrap();
+                        dest_apt_mut.reserve_gate(0, vehicle_id);
+                        let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                        c.assigned_gate = Some(0);
+                        c.flight_state = transport_types::AircraftFlightState::ParkedAtGate { gate_idx: 0 };
+                        c.speed_kmh = 0;
+                        c.target_speed_kmh = 0;
+                        if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                            v.current_order = Some(OrderIndex(((current_idx + 1) % orders_len) as u16));
+                            v.state = VehicleState::Loading;
+                        }
+                    } else {
+                        let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                        c.flight_state = transport_types::AircraftFlightState::Touchdown { runway_idx: target_runway };
+                        c.target_speed_kmh = 30;
+                    }
+                }
+            }
+            transport_types::AircraftFlightState::Touchdown { runway_idx } => {
+                let end_pos = dest_apt.runway_end(runway_idx as usize).unwrap_or(dest_apt.top_left);
+                let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                c.step_speed(0.033);
+                if vehicle_pos == end_pos {
+                    let dest_apt_mut = self.world.airports.get_mut(&dest_apt.id).unwrap();
+                    dest_apt_mut.release_runway(runway_idx as usize, vehicle_id);
+                    let gate_opt = dest_apt_mut.find_available_gate();
+                    let gate_idx = gate_opt.unwrap_or(0);
+                    dest_apt_mut.reserve_gate(gate_idx, vehicle_id);
+
+                    let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                    c.assigned_runway = None;
+                    c.assigned_gate = Some(gate_idx as u8);
+                    c.flight_state = transport_types::AircraftFlightState::TaxiingToGate {
+                        target_gate: gate_idx as u8,
+                    };
+                    c.target_speed_kmh = 30;
+                } else {
+                    let next = step_towards(vehicle_pos, end_pos, &self.world.map);
+                    if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                        v.position = next;
+                    }
+                }
+            }
+            transport_types::AircraftFlightState::TaxiingToGate { target_gate } => {
+                let target_gate_tile = dest_apt.gate_tile(target_gate as usize).unwrap_or(dest_apt.top_left);
+                if vehicle_pos == target_gate_tile {
+                    let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
+                    c.flight_state = transport_types::AircraftFlightState::ParkedAtGate {
+                        gate_idx: target_gate,
+                    };
+                    c.speed_kmh = 0;
+                    c.target_speed_kmh = 0;
+                    if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                        v.current_order = Some(OrderIndex(((current_idx + 1) % orders_len) as u16));
+                        v.state = VehicleState::Loading;
+                    }
+                } else {
+                    let next = step_towards(vehicle_pos, target_gate_tile, &self.world.map);
+                    if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                        v.position = next;
+                    }
+                }
+            }
+            transport_types::AircraftFlightState::InHangar => {}
+        }
     }
 
     /// Advance vehicle order progression deterministically without arbitrary thresholds.
-    fn advance_vehicle_orders(&mut self, vehicle_id: VehicleID) {
+    pub fn advance_vehicle_orders(&mut self, vehicle_id: VehicleID) {
+        let is_aircraft = self
+            .world
+            .vehicles
+            .get(&vehicle_id)
+            .map(|v| v.kind == transport_types::enum_::VehicleKind::Aircraft)
+            .unwrap_or(false);
+        if is_aircraft {
+            self.advance_aircraft_flight(vehicle_id);
+            return;
+        }
+
         let vehicle = match self.world.vehicles.get_mut(&vehicle_id) {
             Some(v) => v,
             None => return,
@@ -814,6 +1444,9 @@ impl Simulator {
                         s.tiles.first().copied(),
                     ),
                     None => {
+                        // Destination station deleted/invalid: gracefully advance order to avoid permanent vehicle freeze
+                        let next_idx = (current_idx + 1) % orders.len();
+                        vehicle.current_order = Some(OrderIndex(next_idx as u16));
                         vehicle.state = VehicleState::Idle;
                         return;
                     }
@@ -825,8 +1458,26 @@ impl Simulator {
                     vehicle.state = VehicleState::Loading;
                 } else if let Some(target) = target_tile {
                     vehicle.state = VehicleState::Traveling;
-                    let next_pos = step_towards(vehicle.position, target, &self.world.map);
+                    let prev_pos = vehicle.position;
+                    let next_pos = step_vehicle_towards(vehicle.kind, vehicle.position, target, &self.world.map);
                     vehicle.position = next_pos;
+                    if let Some(consist) = self.world.train_consists.get_mut(&vehicle_id) {
+                        let mut p_pos = prev_pos;
+                        let mut p_track = consist.current_track;
+                        for wagon in &mut consist.wagons {
+                            let temp_pos = wagon.position;
+                            let temp_track = wagon.track;
+                            wagon.position = p_pos;
+                            wagon.track = p_track;
+                            p_pos = temp_pos;
+                            p_track = temp_track;
+                        }
+                    }
+                    if let Some(consist) = self.world.road_vehicles.get_mut(&vehicle_id) {
+                        let cargo_amount: u32 = vehicle.cargo.iter().map(|(_, a)| a.0).sum();
+                        consist.target_speed_kmh = consist.def.max_speed_kmh;
+                        consist.step_speed(cargo_amount, 0.033, 0);
+                    }
                     let arrived = self
                         .world
                         .stations
@@ -837,6 +1488,10 @@ impl Simulator {
                         let next_idx = (current_idx + 1) % orders.len();
                         vehicle.current_order = Some(OrderIndex(next_idx as u16));
                         vehicle.state = VehicleState::Loading;
+                        if let Some(consist) = self.world.road_vehicles.get_mut(&vehicle_id) {
+                            consist.target_speed_kmh = 0;
+                            consist.speed_kmh = 0;
+                        }
                     }
                 }
             }
@@ -846,14 +1501,40 @@ impl Simulator {
                     let next_idx = (current_idx + 1) % orders.len();
                     vehicle.current_order = Some(OrderIndex(next_idx as u16));
                     vehicle.state = VehicleState::Idle;
+                    if let Some(consist) = self.world.road_vehicles.get_mut(&vehicle_id) {
+                        consist.target_speed_kmh = 0;
+                        consist.speed_kmh = 0;
+                    }
                 } else {
                     vehicle.state = VehicleState::Traveling;
-                    let next_pos = step_towards(vehicle.position, target, &self.world.map);
+                    let prev_pos = vehicle.position;
+                    let next_pos = step_vehicle_towards(vehicle.kind, vehicle.position, target, &self.world.map);
                     vehicle.position = next_pos;
+                    if let Some(consist) = self.world.train_consists.get_mut(&vehicle_id) {
+                        let mut p_pos = prev_pos;
+                        let mut p_track = consist.current_track;
+                        for wagon in &mut consist.wagons {
+                            let temp_pos = wagon.position;
+                            let temp_track = wagon.track;
+                            wagon.position = p_pos;
+                            wagon.track = p_track;
+                            p_pos = temp_pos;
+                            p_track = temp_track;
+                        }
+                    }
+                    if let Some(consist) = self.world.road_vehicles.get_mut(&vehicle_id) {
+                        let cargo_amount: u32 = vehicle.cargo.iter().map(|(_, a)| a.0).sum();
+                        consist.target_speed_kmh = consist.def.max_speed_kmh;
+                        consist.step_speed(cargo_amount, 0.033, 0);
+                    }
                     if vehicle.position == target {
                         let next_idx = (current_idx + 1) % orders.len();
                         vehicle.current_order = Some(OrderIndex(next_idx as u16));
                         vehicle.state = VehicleState::Idle;
+                        if let Some(consist) = self.world.road_vehicles.get_mut(&vehicle_id) {
+                            consist.target_speed_kmh = 0;
+                            consist.speed_kmh = 0;
+                        }
                     }
                 }
             }
@@ -884,14 +1565,23 @@ impl Simulator {
                 None => continue,
             };
 
-            // 1. Unload any cargo on the vehicle
+            // 1. Unload any cargo on the vehicle. `cargo` stays authoritative
+            // for what is actually delivered (revenue, station goods): some
+            // call sites set it directly without a matching packet (tests
+            // that pre-seed a vehicle's hold, older command handlers), so
+            // trusting `packets` alone here would silently drop cargo nobody
+            // ever packet-tracked. `packets` is drained in the same pass and
+            // its real per-packet provenance (source station, load tick)
+            // drives the revenue calculation below.
             let mut unloaded = Vec::new();
+            let mut drained_packets = Vec::new();
             if let Some(vehicle) = self.world.vehicles.get_mut(&vehicle_id) {
                 for (cargo_type, amount) in vehicle.cargo.drain(..) {
                     if amount.0 > 0 {
                         unloaded.push((cargo_type, amount));
                     }
                 }
+                drained_packets = vehicle.packets.drain();
             }
             for (cargo_type, amount) in unloaded {
                 if let Some(station) = self.world.stations.get_mut(&station_id) {
@@ -907,15 +1597,53 @@ impl Simulator {
                         station.goods.push(g);
                     }
                 }
-                // Revenue: 10 per cargo unit delivered
-                let revenue = Money(amount.0 as i64 * 10);
+
+                // Deliver cargo to covered industries accepting it
+                if let Some(station) = self.world.stations.get(&station_id) {
+                    let covered_industries = self.world.industries_covered_by_station(station);
+                    for iid in covered_industries {
+                        if let Some(ind) = self.world.industries.get_mut(&iid) {
+                            if ind.accepts_cargo(cargo_type) {
+                                ind.receive_cargo(cargo_type, amount);
+                            }
+                        }
+                    }
+
+                    // If delivered to a station covering a town and cargo is GOODS, boost town freight
+                    if cargo_type == CargoType::GOODS {
+                        let covered_towns = self.world.towns_covered_by_station(station);
+                        for tid in covered_towns {
+                            if let Some(town) = self.world.towns.get_mut(&tid) {
+                                town.goods_delivered_this_month = town
+                                    .goods_delivered_this_month
+                                    .saturating_add(amount.0);
+                            }
+                        }
+                    }
+                }
+
+                // Revenue depends on how far this cargo came and how long it
+                // took: computed per packet from the vehicle's real
+                // provenance, with a floor-rate fallback for any units that
+                // arrived without a matching packet. Uses the same rule as
+                // `LogisticsDriver` so an identical delivery always pays an
+                // identical amount.
+                let revenue = crate::revenue::cargo_delivery_revenue(
+                    &drained_packets,
+                    cargo_type,
+                    amount,
+                    pos,
+                    self.world.tick,
+                    &self.world.stations,
+                    &self.world.cargo_types,
+                );
                 if let Some(company) = self.world.companies.get_mut(&company_id) {
                     company.money = company.money.saturating_add(revenue);
                 }
             }
 
             // 2. Load available cargo from station into vehicle (up to capacity)
-            let capacity = 50u32;
+            let capacity = VEHICLE_CARGO_CAPACITY;
             let current_load: u32 = self
                 .world
                 .vehicles
@@ -924,25 +1652,41 @@ impl Simulator {
                 .unwrap_or(0);
             let available_cap = capacity.saturating_sub(current_load);
             if available_cap > 0 {
-                if let Some(station) = self.world.stations.get_mut(&station_id) {
-                    for goods in &mut station.goods {
-                        if goods.amount.0 > 0 {
-                            let transfer = std::cmp::min(goods.amount.0, available_cap);
-                            goods.amount.0 -= transfer;
-                            if let Some(vehicle) = self.world.vehicles.get_mut(&vehicle_id) {
-                                if let Some(e) = vehicle
-                                    .cargo
-                                    .iter_mut()
-                                    .find(|(c, _)| *c == goods.cargo_type)
-                                {
-                                    e.1 .0 += transfer;
-                                } else {
-                                    vehicle
-                                        .cargo
-                                        .push((goods.cargo_type, CargoAmount(transfer)));
-                                }
+                // Find (at most) one goods entry to draw from, updating the
+                // station's waiting amount here while `station` is borrowed.
+                // The packet allocation and vehicle mutation happen
+                // afterwards so we never hold a borrow of `self.world.stations`
+                // at the same time as a call that needs the whole `self.world`
+                // (`next_cargo_packet_id`) or a borrow of `self.world.vehicles`.
+                let transferred = self
+                    .world
+                    .stations
+                    .get_mut(&station_id)
+                    .and_then(|station| {
+                        station.goods.iter_mut().find_map(|goods| {
+                            if goods.amount.0 > 0 {
+                                let transfer = std::cmp::min(goods.amount.0, available_cap);
+                                goods.amount.0 -= transfer;
+                                Some((goods.cargo_type, transfer))
+                            } else {
+                                None
                             }
-                            break;
+                        })
+                    });
+
+                if let Some((cargo_type, transfer)) = transferred {
+                    let packet_id = self.world.next_cargo_packet_id();
+                    let tick = self.world.tick;
+                    if let Some(vehicle) = self.world.vehicles.get_mut(&vehicle_id) {
+                        vehicle
+                            .packets
+                            .push(transport_world::cargo_packet::CargoPacket::new(
+                                packet_id, cargo_type, transfer, station_id, tick,
+                            ));
+                        if let Some(e) = vehicle.cargo.iter_mut().find(|(c, _)| *c == cargo_type) {
+                            e.1 .0 += transfer;
+                        } else {
+                            vehicle.cargo.push((cargo_type, CargoAmount(transfer)));
                         }
                     }
                 }
@@ -957,6 +1701,143 @@ impl Simulator {
         // TODO: Implement person transport logic
         Ok(())
     }
+
+    /// Process monthly industry production, station catchment distribution,
+    /// secondary raw material conversion, and town growth pulses.
+    pub fn process_monthly_industry_cycle(&mut self) {
+        // Deterministic industry iteration order
+        let mut ind_ids: Vec<IndustryID> = self.world.industries.keys().copied().collect();
+        ind_ids.sort_unstable();
+
+        for iid in ind_ids {
+            let covering_stations = match self.world.industries.get(&iid) {
+                Some(ind) => self.world.stations_covering_industry(ind),
+                None => continue,
+            };
+            let generated = match self.world.industries.get_mut(&iid) {
+                Some(ind) => ind.process_cycle(),
+                None => continue,
+            };
+
+            let mut total_transported = 0u32;
+
+            if !covering_stations.is_empty() && !generated.is_empty() {
+                // Distribute generated cargo among covering stations according to station rating
+                for (cargo_type, amount) in generated {
+                    if amount.0 == 0 {
+                        continue;
+                    }
+                    let share_per_station = amount.0 / covering_stations.len() as u32;
+                    let remainder = amount.0 % covering_stations.len() as u32;
+
+                    for (idx, &sid) in covering_stations.iter().enumerate() {
+                        let station_share = if idx == 0 {
+                            share_per_station + remainder
+                        } else {
+                            share_per_station
+                        };
+
+                        if station_share > 0 {
+                            if let Some(station) = self.world.stations.get_mut(&sid) {
+                                let rating = station
+                                    .get_goods(cargo_type)
+                                    .map(|g| g.rating)
+                                    .unwrap_or(130);
+                                let captured = ((station_share as u64 * rating as u64) / 255) as u32;
+                                if captured > 0 {
+                                    station.add_waiting_cargo(cargo_type, CargoAmount(captured));
+                                    total_transported = total_transported.saturating_add(captured);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Update production rate fluctuation based on transported volume
+            if let Some(ind) = self.world.industries.get_mut(&iid) {
+                ind.update_production_fluctuation(total_transported.min(u16::MAX as u32) as u16);
+            }
+        }
+
+        // Evaluate town monthly growth pulses
+        let mut town_ids: Vec<TownID> = self.world.towns.keys().copied().collect();
+        town_ids.sort_unstable();
+
+        let mut next_building_id = BuildingID(
+            self.world.buildings.keys().map(|b| b.0).max().unwrap_or(0) + 1,
+        );
+
+        for tid in &town_ids {
+            let mut town = match self.world.towns.remove(tid) {
+                Some(t) => t,
+                None => continue,
+            };
+
+            if let Some(new_building) = town.evaluate_growth(
+                &mut self.world.map,
+                next_building_id,
+                &self.world.buildings,
+            ) {
+                self.world.buildings.insert(next_building_id, new_building);
+                next_building_id = BuildingID(next_building_id.0 + 1);
+            }
+
+            self.world.towns.insert(*tid, town);
+        }
+
+        // Generate passenger demand from towns to stations within catchment
+        for tid in &town_ids {
+            if let Some(town) = self.world.towns.get(tid) {
+                let mut covering_stations = Vec::new();
+                for (&sid, station) in &self.world.stations {
+                    for s_tile in &station.tiles {
+                        let dx = (s_tile.x as i32 - town.center.x as i32).abs();
+                        let dy = (s_tile.y as i32 - town.center.y as i32).abs();
+                        if dx <= 4 && dy <= 4 {
+                            covering_stations.push(sid);
+                            break;
+                        }
+                    }
+                }
+                if !covering_stations.is_empty() {
+                    let pass_amount = (town.census_population / 8).max(15);
+                    let share = pass_amount / covering_stations.len() as u32;
+                    if share > 0 {
+                        for sid in covering_stations {
+                            if let Some(station) = self.world.stations.get_mut(&sid) {
+                                station.add_waiting_cargo(CargoType::PASSENGERS, CargoAmount(share));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Discrete step towards target coordinate taking vehicle mode into account (roads for road vehicles)
+pub fn step_vehicle_towards(
+    kind: transport_types::enum_::VehicleKind,
+    from: TileIndex,
+    to: TileIndex,
+    map: &Map,
+) -> TileIndex {
+    if kind == transport_types::enum_::VehicleKind::RoadVehicle {
+        if let Some(info) = map.get_road_info(from) {
+            if !info.road_bits.is_empty() {
+                let solver = crate::solvers::road_path::RoadPathSolver::default();
+                if let crate::solvers::road_path::RoadPathResult::Found(path) =
+                    solver.find_path(map, from, to)
+                {
+                    if path.len() >= 2 {
+                        return path[1];
+                    }
+                }
+            }
+        }
+    }
+    step_towards(from, to, map)
 }
 
 /// Discrete single-tile step towards target coordinate within map bounds
@@ -1464,9 +2345,23 @@ mod tests {
             "All 30 units must be delivered at Dock B"
         );
 
-        // Company must have received 30 * 10 = $300 revenue
+        // Company must receive real distance/time-based delivery revenue,
+        // not the old flat `30 * 10 = $300` stub. The ship covered the 4
+        // tiles between Dock A (2,2) and Dock B (6,2) in 4 ticks (loaded on
+        // tick 0, delivered on tick 4; 1 tile per tick in this model), so
+        // both distance and transit time are 4.
+        let expected_revenue = transport_economy::delivery_revenue(
+            30,
+            4,
+            4,
+            transport_economy::CargoPaymentParams {
+                payment_factor: 0,
+                payment_factor_percentage: 0,
+                penalty_factor: 0,
+            },
+        );
         let final_balance = sim.world.companies.get(&company_id).unwrap().money;
-        assert_eq!(final_balance.0, balance_after_ship.0 + 300);
+        assert_eq!(final_balance.0, balance_after_ship.0 + expected_revenue.0);
 
         // Cargo Conservation Invariant: total cargo units never created or destroyed
         let waiting_total: u32 = sim
@@ -1561,5 +2456,64 @@ mod tests {
             sim.world.companies.get(&company_id).unwrap().money,
             Money(500)
         );
+    }
+
+    #[test]
+    fn test_shared_order_list_multi_vehicle_sync() {
+        let mut sim = Simulator::new(MapSize::new(10, 10));
+        let list_id = match sim.process_command(Command::CreateOrderList {}) {
+            CommandResult::Success(CommandSuccess::OrderListCreated(id)) => id,
+            _ => panic!("Expected order list created"),
+        };
+
+        sim.process_command(Command::AddOrderToList {
+            order_list_id: list_id,
+            order: OrderType::WaitTime(5),
+        });
+        sim.process_command(Command::AddOrderToList {
+            order_list_id: list_id,
+            order: OrderType::WaitTime(10),
+        });
+
+        // Spawn two vehicles sharing list_id
+        let v1 = Vehicle::new(VehicleID(1), CompanyID(0), EngineID(0), transport_types::enum_::VehicleKind::Ship, TileIndex::new(0, 0), list_id);
+        let v2 = Vehicle::new(VehicleID(2), CompanyID(0), EngineID(0), transport_types::enum_::VehicleKind::Ship, TileIndex::new(1, 1), list_id);
+        sim.world.vehicles.insert(VehicleID(1), v1);
+        sim.world.vehicles.insert(VehicleID(2), v2);
+
+        sim.tick();
+        // Both vehicles execute Order 0 (WaitTime(5))
+        assert_eq!(sim.world.vehicles.get(&VehicleID(1)).unwrap().current_order, Some(OrderIndex(0)));
+        assert_eq!(sim.world.vehicles.get(&VehicleID(2)).unwrap().current_order, Some(OrderIndex(0)));
+
+        // Delete order 0 -> both vehicles clamp to order 0 which is now WaitTime(10)
+        let del_res = sim.process_command(Command::DeleteOrderFromList {
+            order_list_id: list_id,
+            order_index: OrderIndex(0),
+        });
+        assert_eq!(del_res, CommandResult::Success(CommandSuccess::OrderDeleted));
+
+        assert_eq!(sim.world.order_lists.get(&list_id).unwrap().len(), 1);
+        assert_eq!(sim.world.order_lists.get(&list_id).unwrap()[0], OrderType::WaitTime(10));
+    }
+
+    #[test]
+    fn test_order_progression_when_station_deleted() {
+        let mut sim = Simulator::new(MapSize::new(10, 10));
+        let list_id = OrderListID(1);
+        let station_id = StationID(99); // nonexistent/deleted station
+        sim.world.order_lists.insert(list_id, vec![
+            OrderType::GoToStation { station_id, conditions: None },
+            OrderType::WaitTime(2),
+        ]);
+
+        let v = Vehicle::new(VehicleID(1), CompanyID(0), EngineID(0), transport_types::enum_::VehicleKind::Ship, TileIndex::new(0, 0), list_id);
+        sim.world.vehicles.insert(VehicleID(1), v);
+
+        // Tick 1: attempts to go to nonexistent station -> gracefully skips to next order (WaitTime(2))
+        sim.tick();
+        let veh = sim.world.vehicles.get(&VehicleID(1)).unwrap();
+        assert_eq!(veh.current_order, Some(OrderIndex(1)));
+        assert_eq!(veh.state, VehicleState::Idle);
     }
 }

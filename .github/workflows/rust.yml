@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
-    - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
+    - name: Install Rust toolchain (pinned so new lints cannot break CI)
+      uses: dtolnay/rust-toolchain@1.88.0
       with:
         components: clippy
     - name: Cargo check
@@ -37,3 +37,5 @@ jobs:
     - name: Build Lean proofs
       working-directory: lean
       run: lake build
+    - name: Verify every Lean module is compiled and sorry-free
+      run: python3 tools/check_lean_coverage.py

@@ -205,3 +205,75 @@ fn test_microkernel_solver_phase_drives_ship_around_peninsula() {
 
     assert!(reached, "Ship must reach East Dock by circumnavigating peninsula!");
 }
+
+#[test]
+fn test_pathfinder_straight_line_turn_penalty_eliminates_zig_zag() {
+    let size = MapSize::new(12, 12);
+    let mut map = Map::new(size);
+
+    // Completely open water
+    for y in 0..12 {
+        for x in 0..12 {
+            let mut t = Tile::new_empty();
+            t.base.kind = TileKind::Water;
+            map.set(TileIndex::new(x, y), t).unwrap();
+        }
+    }
+
+    let start = TileIndex::new(1, 1);
+    let target = TileIndex::new(8, 8);
+
+    let mut solver = WaterPathSolver::new().with_turn_penalty(6);
+    let result = solver.find_path(start, target, &map, 512);
+
+    match result {
+        PathResult::Found(path) => {
+            assert_eq!(*path.last().unwrap(), target);
+
+            // Compute number of 90-degree turns along the path
+            let mut turns = 0;
+            let mut full_path = vec![start];
+            full_path.extend(path);
+
+            for w in full_path.windows(3) {
+                let d1 = transport_sim::solvers::water_path::direction_between(w[0], w[1]);
+                let d2 = transport_sim::solvers::water_path::direction_between(w[1], w[2]);
+                if d1 != d2 {
+                    turns += 1;
+                }
+            }
+
+            // With turn penalties, open water navigation must produce a clean L-shaped path (at most 1 turn)
+            assert!(
+                turns <= 1,
+                "Expected straight path with <= 1 turn, but got {turns} turns (zig-zagging detected)"
+            );
+        }
+        other => panic!("Expected path to be found, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_direction_between_and_turn_cost_reversal() {
+    use transport_sim::solvers::water_path::{direction_between, turn_cost};
+    use transport_types::enum_::TileDirection;
+
+    let p0 = TileIndex::new(5, 5);
+    let p_north = TileIndex::new(5, 4);
+    let p_south = TileIndex::new(5, 6);
+    let p_east = TileIndex::new(6, 5);
+    let p_west = TileIndex::new(4, 5);
+
+    assert_eq!(direction_between(p0, p_north), TileDirection::North);
+    assert_eq!(direction_between(p0, p_south), TileDirection::South);
+    assert_eq!(direction_between(p0, p_east), TileDirection::East);
+    assert_eq!(direction_between(p0, p_west), TileDirection::West);
+
+    // Turn costs:
+    // Straight = 0
+    assert_eq!(turn_cost(Some(TileDirection::North), TileDirection::North, 5), 0);
+    // 90 deg turn = 5
+    assert_eq!(turn_cost(Some(TileDirection::North), TileDirection::East, 5), 5);
+    // 180 deg reversal = 15 (3 * 5)
+    assert_eq!(turn_cost(Some(TileDirection::North), TileDirection::South, 5), 15);
+}

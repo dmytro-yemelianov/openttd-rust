@@ -59,4 +59,10 @@ impl VehicleManifest {
     pub fn has_captain(&self) -> bool {
         self.crew.iter().any(|(_, r)| *r == StaffRole::Captain)
     }
+
+    /// Returns true if the vessel meets maritime safety requirements:
+    /// has a certified Captain, and passenger count does not exceed certified capacity.
+    pub fn is_seaworthy(&self) -> bool {
+        self.has_captain() && self.passengers.len() <= self.passenger_capacity
+    }
 }

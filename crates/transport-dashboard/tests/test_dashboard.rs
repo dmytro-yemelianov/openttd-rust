@@ -64,6 +64,28 @@ fn test_financial_ledger_cash_flow_and_monthly_roll() {
     assert_eq!(last_month.net_profit(), 9_000);
 }
 
+/// Task 9: `FinancialCategory::InfrastructureMaintenance` is the only route
+/// into `FinancialPeriod::cost_maintenance` that a live simulation actually
+/// takes (nothing charges `Demolition` yet). Before this category existed,
+/// `cost_maintenance` was unreachable dead state -- a test that only checked
+/// the variant existed would have proven nothing, so this asserts the real
+/// routing end to end: category in, `cost_maintenance` (and therefore
+/// `total_expenses`) out.
+#[test]
+fn test_infrastructure_maintenance_category_populates_cost_maintenance() {
+    let mut ledger = CompanyLedger::new(CompanyID(1), 0);
+    assert_eq!(ledger.current_tick.cost_maintenance, 0);
+
+    ledger.record_transaction(FinancialCategory::InfrastructureMaintenance, 240);
+
+    assert_eq!(
+        ledger.current_tick.cost_maintenance, 240,
+        "InfrastructureMaintenance must route into cost_maintenance"
+    );
+    assert_eq!(ledger.current_tick.total_expenses(), 240);
+    assert_eq!(ledger.current_tick.net_profit(), -240);
+}
+
 #[test]
 fn test_telemetry_sampling_from_world() {
     let mut world = World::new(MapSize::new(16, 16));

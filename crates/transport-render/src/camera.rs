@@ -66,7 +66,7 @@ impl Camera {
                 let half_h = (self.tile_height * self.zoom) / 2.0;
                 let elev_scale = 8.0 * self.zoom;
 
-                let sx = (fx - fy) * half_w + self.offset.x + (self.viewport_width / 2.0);
+                let sx = (fy - fx) * half_w + self.offset.x + (self.viewport_width / 2.0);
                 let sy = (fx + fy) * half_h - (felev * elev_scale) + self.offset.y;
 
                 Vec2::new(sx, sy)
@@ -97,8 +97,8 @@ impl Camera {
                 let adj_x = screen.x - self.offset.x - (self.viewport_width / 2.0);
                 let adj_y = screen.y - self.offset.y;
 
-                let fx = (adj_x / half_w + adj_y / half_h) / 2.0;
-                let fy = (adj_y / half_h - adj_x / half_w) / 2.0;
+                let fx = (adj_y / half_h - adj_x / half_w) / 2.0;
+                let fy = (adj_y / half_h + adj_x / half_w) / 2.0;
 
                 if fx >= 0.0 && fy >= 0.0 && fx < u16::MAX as f32 && fy < u16::MAX as f32 {
                     Some(TileIndex::new(fx.floor() as u16, fy.floor() as u16))
@@ -130,36 +130,73 @@ impl Camera {
     ///
     /// Returns `(min_tile, max_tile)` clamped to the map dimensions.
     pub fn visible_tile_bounds(&self, map_width: u16, map_height: u16) -> (TileIndex, TileIndex) {
-        let corners = [
-            Vec2::new(0.0, 0.0),
-            Vec2::new(self.viewport_width, 0.0),
-            Vec2::new(0.0, self.viewport_height),
-            Vec2::new(self.viewport_width, self.viewport_height),
-        ];
-
-        let mut min_x = u16::MAX;
-        let mut min_y = u16::MAX;
-        let mut max_x = 0;
-        let mut max_y = 0;
-
-        for &corner in &corners {
-            if let Some(t) = self.screen_to_world(corner) {
-                min_x = min_x.min(t.x);
-                min_y = min_y.min(t.y);
-                max_x = max_x.max(t.x);
-                max_y = max_y.max(t.y);
-            }
+        if map_width == 0 || map_height == 0 {
+            return (TileIndex::new(0, 0), TileIndex::new(0, 0));
         }
 
-        // Expand padding by 2 tiles to avoid edge clipping of multi-tile or elevated sprites
-        let p_min_x = min_x.saturating_sub(2);
-        let p_min_y = min_y.saturating_sub(2);
-        let p_max_x = (max_x.saturating_add(2)).min(map_width.saturating_sub(1));
-        let p_max_y = (max_y.saturating_add(2)).min(map_height.saturating_sub(1));
+        match self.projection {
+            ProjectionMode::Isometric => {
+                let half_w = (self.tile_width * self.zoom) / 2.0;
+                let half_h = (self.tile_height * self.zoom) / 2.0;
+                if half_w <= 0.0 || half_h <= 0.0 {
+                    return (
+                        TileIndex::new(0, 0),
+                        TileIndex::new(map_width.saturating_sub(1), map_height.saturating_sub(1)),
+                    );
+                }
 
-        (
-            TileIndex::new(p_min_x, p_min_y),
-            TileIndex::new(p_max_x, p_max_y),
-        )
+                // In OpenTTD 2:1 isometric projection:
+                // sx = (fy - fx) * half_w + offset.x + viewport_width / 2.0
+                // sy = (fx + fy) * half_h - felev * elev_scale + offset.y
+                // Let D = fy - fx, S = fx + fy.
+                let d_min = (-self.viewport_width / 2.0 - self.offset.x) / half_w;
+                let d_max = (self.viewport_width / 2.0 - self.offset.x) / half_w;
+
+                // Max possible elevation offset is ~15 * 8.0 = 120px
+                let s_min = (-self.offset.y) / half_h;
+                let s_max = (self.viewport_height - self.offset.y + 128.0) / half_h;
+
+                // fx = (S - D) / 2.0, fy = (S + D) / 2.0
+                let min_fx = ((s_min - d_max) / 2.0).floor() - 2.0;
+                let max_fx = ((s_max - d_min) / 2.0).ceil() + 2.0;
+                let min_fy = ((s_min + d_min) / 2.0).floor() - 2.0;
+                let max_fy = ((s_max + d_max) / 2.0).ceil() + 2.0;
+
+                let p_min_x = (min_fx.max(0.0) as u16).min(map_width.saturating_sub(1));
+                let p_max_x = (max_fx.max(0.0) as u16).min(map_width.saturating_sub(1));
+                let p_min_y = (min_fy.max(0.0) as u16).min(map_height.saturating_sub(1));
+                let p_max_y = (max_fy.max(0.0) as u16).min(map_height.saturating_sub(1));
+
+                (
+                    TileIndex::new(p_min_x, p_min_y),
+                    TileIndex::new(p_max_x.max(p_min_x), p_max_y.max(p_min_y)),
+                )
+            }
+            ProjectionMode::Orthographic => {
+                let cell_w = self.tile_width * self.zoom;
+                let cell_h = self.tile_height * self.zoom;
+                if cell_w <= 0.0 || cell_h <= 0.0 {
+                    return (
+                        TileIndex::new(0, 0),
+                        TileIndex::new(map_width.saturating_sub(1), map_height.saturating_sub(1)),
+                    );
+                }
+
+                let min_fx = ((-self.offset.x) / cell_w).floor() - 2.0;
+                let max_fx = ((self.viewport_width - self.offset.x) / cell_w).ceil() + 2.0;
+                let min_fy = ((-self.offset.y) / cell_h).floor() - 2.0;
+                let max_fy = ((self.viewport_height - self.offset.y) / cell_h).ceil() + 2.0;
+
+                let p_min_x = (min_fx.max(0.0) as u16).min(map_width.saturating_sub(1));
+                let p_max_x = (max_fx.max(0.0) as u16).min(map_width.saturating_sub(1));
+                let p_min_y = (min_fy.max(0.0) as u16).min(map_height.saturating_sub(1));
+                let p_max_y = (max_fy.max(0.0) as u16).min(map_height.saturating_sub(1));
+
+                (
+                    TileIndex::new(p_min_x, p_min_y),
+                    TileIndex::new(p_max_x.max(p_min_x), p_max_y.max(p_min_y)),
+                )
+            }
+        }
     }
 }
