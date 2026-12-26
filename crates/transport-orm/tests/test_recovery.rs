@@ -9,14 +9,19 @@ use transport_orm::{
     AsyncPersistenceDriver, JournalReader, JournalRecord, JournalWriter,
 };
 use transport_people::{Person, PeopleSimulator};
-use transport_sim::kernel::Microkernel;
-use transport_sim::{Command, EconomyDriver, KernelIntent, Simulator, World};
-use transport_types::enum_::{TileKind, VehicleKind};
+use transport_sim::kernel::{DriverError, KernelContext, Microkernel, Phase, SubsystemDriver};
+use transport_sim::{
+    Command, EconomyDriver, KernelIntent, LogisticsDriver, MovementDriver, Simulator,
+    WaterPathSolver, World,
+};
+use transport_types::enum_::{OrderType, TileKind, VehicleKind};
 use transport_types::{
-    AirportType, CapabilityToken, CompanyID, EngineID, Money, OrderListID, PersonID, TileIndex,
+    AirportType, CapabilityToken, CargoAmount, CargoType, CompanyID, EngineID, Money, OrderListID,
+    PersonID, ServiceId, ServicePriority, StationID, TileIndex, VehicleID,
 };
 use transport_world::entities::Company;
 use transport_world::map::MapSize;
+use transport_world::train::TrainWagonDef;
 
 const CO: CompanyID = CompanyID(0);
 
@@ -223,4 +228,186 @@ fn a_failed_background_save_is_reported() {
     let error = driver.last_error().expect("the failure must be visible");
     assert!(error.contains("Company ID mismatch"), "{error}");
     assert!(!path.exists());
+}
+
+const DOCK: TileIndex = TileIndex { x: 1, y: 1 };
+const PIER: TileIndex = TileIndex { x: 9, y: 4 };
+
+/// A ship and a two-wagon train hauling between two stations stocked with
+/// cargo, with a wait in between.
+fn world_with_traffic() -> World {
+    let mut sim = Simulator::new(MapSize::new(16, 16));
+    for y in 0..16 {
+        for x in 0..16 {
+            sim.world.map.get_mut(TileIndex::new(x, y)).unwrap().base.kind = TileKind::Water;
+        }
+    }
+    let vehicle = |kind, engine| Command::PurchaseVehicle {
+        company_id: CO,
+        engine_id: EngineID(engine),
+        kind,
+        position: DOCK,
+        order_list_id: OrderListID(0),
+    };
+    let station = |name: &str, tiles| Command::BuildStation {
+        company_id: CO,
+        name: name.into(),
+        tiles,
+    };
+    let order = |order| Command::AddOrderToList { order_list_id: OrderListID(0), order };
+    let go = |id| OrderType::GoToStation { station_id: StationID(id), conditions: None };
+    let wagon = |wagon_def| Command::AttachWagon {
+        company_id: CO,
+        vehicle_id: VehicleID(1),
+        wagon_def,
+    };
+    for command in [
+        Command::CreateCompany { name: "Co".into(), money: Money(500_000), color: 0 },
+        station("Dock", vec![DOCK]),
+        station("Pier", vec![PIER, TileIndex::new(9, 3)]),
+        Command::CreateOrderList {},
+        order(go(1)),
+        order(OrderType::WaitTime(3)),
+        order(go(0)),
+        vehicle(VehicleKind::Ship, 1),
+        vehicle(VehicleKind::Train, 1),
+        wagon(TrainWagonDef::passenger_coach()),
+        wagon(TrainWagonDef::coal_hopper()),
+    ] {
+        let result = sim.process_command(command.clone());
+        assert!(result.is_success(), "{command:?}: {result:?}");
+    }
+    for station in sim.world.stations.values_mut() {
+        let coal = station.goods.iter_mut().find(|g| g.cargo_type == CargoType(1));
+        coal.expect("stations list every cargo").amount = CargoAmount(130);
+    }
+    // Braking from 60 km/h, so the speed changes along the way.
+    sim.world.train_consists.get_mut(&VehicleID(1)).unwrap().speed_kmh = 60;
+    sim.world
+}
+
+fn traffic_kernel(world: World, dir: &Path) -> Microkernel {
+    let mut kernel = Microkernel::new(MapSize::new(16, 16));
+    kernel.world = world;
+    kernel.register_driver(WaterPathSolver::new());
+    kernel.register_driver(MovementDriver::new());
+    kernel.register_driver(LogisticsDriver::new());
+    kernel.register_driver(EconomyDriver::new());
+    kernel.register_driver(
+        AsyncPersistenceDriver::new(dir.join("save.json")).with_journal(dir.join("wal")),
+    );
+    kernel
+}
+
+fn assert_same_world(replayed: &World, live: &World, tick: u32) {
+    assert_eq!(replayed.tick, live.tick);
+    assert_eq!(replayed.vehicles, live.vehicles, "vehicles differ after tick {tick}");
+    assert_eq!(replayed.train_consists, live.train_consists, "trains differ after tick {tick}");
+    assert_eq!(replayed.stations, live.stations, "stations differ after tick {tick}");
+    assert!(replayed == live, "worlds differ after tick {tick}");
+}
+
+/// A crash can happen after any tick, so every one of them must be recoverable.
+#[test]
+fn replay_restores_order_progress_and_automatic_cargo_after_every_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut kernel = traffic_kernel(world_with_traffic(), dir.path());
+    let start = kernel.world.clone();
+    let live = run_and_check_every_tick(&mut kernel, dir.path(), 120);
+    assert_ne!(start.stations, kernel.world.stations, "the scenario must move cargo");
+    assert!(live.iter().any(|w| !w.vehicles[&VehicleID(0)].cargo.is_empty()));
+    assert!(kernel.world.train_consists[&VehicleID(1)].speed_kmh < 60);
+}
+
+/// Run `ticks` ticks, then replay them one record at a time and compare the
+/// replayed world with the live one after each. Returns the live worlds.
+fn run_and_check_every_tick(kernel: &mut Microkernel, dir: &Path, ticks: u32) -> Vec<World> {
+    let mut replayed = kernel.world.clone();
+    let mut live = Vec::new();
+    for _ in 0..ticks {
+        kernel.tick().unwrap();
+        live.push(kernel.world.clone());
+    }
+    persistence(kernel).flush_sync();
+
+    let records = read(&dir.join("wal"));
+    for (tick, live) in live.iter().enumerate() {
+        let record = records.iter().find(|r| r.tick == tick as u32);
+        let record = record.unwrap_or_else(|| panic!("tick {tick} was not journaled"));
+        replayed = replay_journal(replayed, std::slice::from_ref(record));
+        assert_same_world(&replayed, live, tick as u32);
+    }
+    live
+}
+
+#[test]
+fn replay_continues_a_trip_from_a_snapshot_taken_midway() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut kernel = traffic_kernel(world_with_traffic(), dir.path());
+    for tick in 0..60 {
+        if tick == 5 {
+            persistence(&mut kernel).request_snapshot(dir.path().join("save.json"));
+        }
+        kernel.tick().unwrap();
+    }
+    persistence(&mut kernel).flush_sync();
+
+    let snapshot = load_snapshot_envelope(dir.path().join("save.json")).unwrap();
+    assert_eq!(snapshot.world.tick.0, 6);
+    let recovered = replay_journal(snapshot.world, &read(&dir.path().join("wal")));
+    assert_same_world(&recovered, &kernel.world, 60);
+}
+
+/// Without `MovementDriver` a planned waypoint stays on the vehicle.
+#[test]
+fn replay_restores_waypoints_chosen_by_the_solver() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut kernel = Microkernel::new(MapSize::new(16, 16));
+    kernel.world = world_with_traffic();
+    kernel.register_driver(WaterPathSolver::new());
+    kernel.register_driver(
+        AsyncPersistenceDriver::new(dir.path().join("save.json"))
+            .with_journal(dir.path().join("wal")),
+    );
+    run_and_check_every_tick(&mut kernel, dir.path(), 1);
+    assert!(kernel.world.vehicles[&VehicleID(0)].next_waypoint.is_some());
+}
+
+/// Stages a kernel cargo transfer before `LogisticsDriver` touches the same
+/// vehicle. Live, it is committed after everything drivers did directly.
+struct TransferStager;
+
+impl SubsystemDriver for TransferStager {
+    fn id(&self) -> ServiceId {
+        ServiceId::Ai
+    }
+    fn priority(&self) -> ServicePriority {
+        ServicePriority::CRITICAL
+    }
+    fn execute_phase(&mut self, phase: Phase, ctx: &mut KernelContext) -> Result<(), DriverError> {
+        if phase == Phase::Drivers {
+            ctx.stage_intent(
+                CapabilityToken::System,
+                KernelIntent::TransferCargo {
+                    vehicle_id: VehicleID(0),
+                    station_id: StationID(1),
+                    cargo_type: CargoType(1),
+                    amount: CargoAmount(1),
+                    is_load: true,
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn replay_commits_staged_intents_after_direct_changes_like_the_kernel_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut kernel = traffic_kernel(world_with_traffic(), dir.path());
+    kernel.register_driver(TransferStager);
+    let live = run_and_check_every_tick(&mut kernel, dir.path(), 40);
+    // One unit above what LogisticsDriver loads: both acted in the same tick.
+    let hold = |w: &World| w.vehicles[&VehicleID(0)].cargo.iter().map(|(_, a)| a.0).sum::<u32>();
+    assert!(live.iter().any(|w| hold(w) == 51));
 }

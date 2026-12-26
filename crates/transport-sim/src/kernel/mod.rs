@@ -8,7 +8,7 @@ pub mod phase;
 pub use context::KernelContext;
 pub use driver::{DriverError, SubsystemDriver};
 pub use event::KernelEvent;
-pub use intent::KernelIntent;
+pub use intent::{CargoService, KernelIntent, TrainProgress, VehicleProgress};
 pub use phase::Phase;
 
 use crate::World;
@@ -99,7 +99,10 @@ impl Microkernel {
                 | KernelIntent::TransferCargo { vehicle_id, .. } => {
                     self.world.vehicles.get(vehicle_id).map(|v| v.company_id)
                 }
-                KernelIntent::EmitEvent(_) | KernelIntent::CommandApplied(_) => None,
+                KernelIntent::EmitEvent(_)
+                | KernelIntent::CommandApplied(_)
+                | KernelIntent::VehicleProgressed(_)
+                | KernelIntent::CargoServiced(_) => None,
             };
             if company.is_some_and(|company| !token.can_mutate_company(company)) {
                 return Err(DriverError::Unauthorized(*token));

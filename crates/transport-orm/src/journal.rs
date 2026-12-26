@@ -214,12 +214,17 @@ fn read_valid_records(file: &mut File) -> io::Result<(Vec<JournalRecord>, u64)> 
 
 /// Apply a journaled intent to `world`, whose tick must be the record's tick.
 pub fn apply_intent_to_world(world: &mut World, intent: &KernelIntent) {
-    if let KernelIntent::CommandApplied(command) = intent {
-        // Only commands that were authorized and succeeded are journaled.
-        let sale_tick = Ticks(world.tick.0.saturating_add(1));
-        world.execute_command(command, CapabilityToken::System, sale_tick);
-    } else {
-        world.apply_intent(intent);
+    match intent {
+        KernelIntent::CommandApplied(command) => {
+            // Only commands that were authorized and succeeded are journaled.
+            let sale_tick = Ticks(world.tick.0.saturating_add(1));
+            world.execute_command(command, CapabilityToken::System, sale_tick);
+        }
+        KernelIntent::VehicleProgressed(progress) => world.restore_vehicle_progress(progress),
+        KernelIntent::CargoServiced(service) => world.restore_cargo_service(service),
+        _ => {
+            world.apply_intent(intent);
+        }
     }
 }
 
@@ -228,15 +233,18 @@ pub fn apply_intent_to_world(world: &mut World, intent: &KernelIntent) {
 /// Records from before `world.tick` are already part of the world and are
 /// skipped, so a snapshot can be combined with a journal that predates it.
 ///
-/// The journal holds commands and staged intents. State that drivers change
-/// directly (a vehicle's order progress, cargo moved by `LogisticsDriver`) is
-/// not in it and comes back only as of the snapshot.
+/// The journal holds commands, staged intents, order progress and cargo moved
+/// by drivers. What `AiCompanyDriver` builds and how `TownEconomyDriver` grows
+/// towns is not in it and comes back only as of the snapshot.
 pub fn replay_journal(mut world: World, records: &[JournalRecord]) -> World {
     world.rebuild_derived_indexes();
     let start = world.tick.0;
     for record in records.iter().filter(|r| r.tick >= start) {
         world.tick = Ticks(record.tick);
-        for intent in &record.intents {
+        // As in the kernel: direct changes happen before `Phase::Commit`.
+        let (applied, staged): (Vec<_>, Vec<_>) =
+            record.intents.iter().partition(|i| i.is_already_applied());
+        for intent in applied.into_iter().chain(staged) {
             apply_intent_to_world(&mut world, intent);
         }
         world.advance_tick();

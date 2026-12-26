@@ -60,6 +60,12 @@ impl SubsystemDriver for LogisticsDriver {
             // pass purely to clear stale provenance before the vehicle's
             // next load; Task 3 threads real per-packet provenance through
             // delivery when it adds distance/time-based revenue.
+            let had_cargo = ctx
+                .world
+                .vehicles
+                .get(&vehicle_id)
+                .is_some_and(|v| !v.cargo.is_empty() || !v.packets.is_empty());
+            let mut loaded = false;
             let mut unloaded = Vec::new();
             let mut drained_packets = Vec::new();
             if let Some(vehicle) = ctx.world.vehicles.get_mut(&vehicle_id) {
@@ -136,6 +142,7 @@ impl SubsystemDriver for LogisticsDriver {
                 });
 
                 if let Some((cargo_type, transfer)) = transferred {
+                    loaded = true;
                     let packet_id = ctx.world.next_cargo_packet_id();
                     if let Some(vehicle) = ctx.world.vehicles.get_mut(&vehicle_id) {
                         vehicle
@@ -149,6 +156,15 @@ impl SubsystemDriver for LogisticsDriver {
                             vehicle.cargo.push((cargo_type, CargoAmount(transfer)));
                         }
                     }
+                }
+            }
+
+            if had_cargo || loaded {
+                if let Some(service) = ctx.world.cargo_service(vehicle_id, station_id) {
+                    ctx.stage_intent(
+                        CapabilityToken::Company(company_id),
+                        KernelIntent::CargoServiced(Box::new(service)),
+                    );
                 }
             }
         }
