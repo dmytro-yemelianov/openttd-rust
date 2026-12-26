@@ -7,7 +7,8 @@ use transport_types::TileIndex;
 use transport_world::map::Map;
 
 /// Contextual Water Tile Dispatcher.
-/// Matches OpenTTD `DrawTile_Water` & `DrawShoreTile` in `src/water_cmd.cpp`.
+/// C++: water_cmd.cpp DrawTile_Water
+/// C++: water_cmd.cpp DrawShoreTile
 ///
 /// Evaluates corner elevations to determine slope. Flat water tiles emit
 /// the water diamond, while sloped coastal tiles emit the corresponding

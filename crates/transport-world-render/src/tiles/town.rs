@@ -8,7 +8,7 @@ use transport_world::map::Map;
 use transport_world::town::BuildingKind;
 
 /// Contextual Town Tile Dispatcher.
-/// Matches OpenTTD `DrawTile_Town` in `src/town_cmd.cpp`.
+/// C++: town_cmd.cpp DrawTile_Town
 ///
 /// If built on a slope, emits a leveling foundation sprite first,
 /// then raises the building structure to sit level at the elevated plane.

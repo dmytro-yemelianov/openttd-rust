@@ -40,7 +40,7 @@ fn test_19_slope_permutations() {
     assert_eq!(get_tile_slope(10, 11, 10, 11).0, Slope::SW);
 
     // 4. Steep slope
-    let (steep, min_z) = get_tile_slope(12, 10, 10, 10);
+    let (steep, min_z) = get_tile_slope(12, 11, 11, 10);
     assert_eq!(steep, Slope::N_STEEP);
     assert_eq!(min_z, 10);
     assert!(steep.is_steep());

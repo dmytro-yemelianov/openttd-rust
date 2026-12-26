@@ -7,7 +7,8 @@ use transport_types::TileIndex;
 use transport_world::map::Map;
 
 /// Contextual Terrain Tile Dispatcher.
-/// Matches OpenTTD `DrawTile_Clear` and `DrawTile_Trees` in `src/landscape.cpp`.
+/// C++: clear_cmd.cpp DrawTile_Clear
+/// C++: tree_cmd.cpp DrawTile_Trees
 pub fn draw_tile_terrain(tile: TileIndex, map: &Map, out: &mut Vec<ParentSprite>) {
     let x = tile.x as i32;
     let y = tile.y as i32;
