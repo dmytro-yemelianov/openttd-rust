@@ -75,6 +75,92 @@ impl SpriteBitmap {
     }
 }
 
+/// Curated sprites: path under the sprite directory, and the anchor point
+/// (the tile's centre) in pixels from the bitmap's top-left.
+pub const CURATED_SPRITES: [(&str, (i32, i32)); 35] = [
+    ("tile_grass.png", (32, 16)),
+    ("tile_water.png", (32, 16)),
+    ("tile_shore.png", (32, 16)),
+    // OpenGFX house template: 66x87, offset (-31, -56) from the tile's back
+    // corner, which is 16 pixels above its centre.
+    ("building_house.png", (31, 72)),
+    ("building_office.png", (31, 72)),
+    ("station_dock.png", (32, 16)),
+    ("vehicle_ship.png", (32, 16)),
+    ("tree.png", (24, 28)),
+    ("slopes/slope_0.png", (32, 16)),
+    ("slopes/slope_1.png", (32, 16)),
+    ("slopes/slope_2.png", (32, 16)),
+    ("slopes/slope_3.png", (32, 16)),
+    ("slopes/slope_4.png", (32, 16)),
+    ("slopes/slope_5.png", (32, 16)),
+    ("slopes/slope_6.png", (32, 16)),
+    ("slopes/slope_7.png", (32, 16)),
+    ("slopes/slope_8.png", (32, 24)),
+    ("slopes/slope_9.png", (32, 24)),
+    ("slopes/slope_10.png", (32, 24)),
+    ("slopes/slope_11.png", (32, 24)),
+    ("slopes/slope_12.png", (32, 24)),
+    ("slopes/slope_13.png", (32, 24)),
+    ("slopes/slope_14.png", (32, 24)),
+    ("slopes/slope_15.png", (32, 32)),
+    ("slopes/slope_16.png", (32, 16)),
+    ("slopes/slope_17.png", (32, 24)),
+    ("slopes/slope_18.png", (32, 24)),
+    ("shore/shore_0.png", (32, 16)),
+    ("shore/shore_1.png", (32, 16)),
+    ("shore/shore_2.png", (32, 16)),
+    ("shore/shore_3.png", (32, 24)),
+    ("shore/shore_4.png", (32, 16)),
+    ("shore/shore_5.png", (32, 24)),
+    ("shore/shore_6.png", (32, 16)),
+    ("shore/shore_7.png", (32, 24)),
+];
+
+/// Everything a curated sprite is drawn for.
+fn curated_sprite_ids(name: &str) -> Vec<SpriteId> {
+    let numbered = |prefix: &str| -> Option<u8> {
+        name.strip_prefix(prefix)?.strip_suffix(".png")?.parse().ok()
+    };
+    if let Some(i) = numbered("slopes/slope_") {
+        return vec![SpriteId::SlopeGrass(i)];
+    }
+    if let Some(i) = numbered("shore/shore_") {
+        return vec![SpriteId::SlopeShore(i)];
+    }
+    match name {
+        "tile_grass.png" => vec![SpriteId::Terrain(TileKind::Grass)],
+        "tile_water.png" => vec![SpriteId::Terrain(TileKind::Water), SpriteId::WaterSurface],
+        "tile_shore.png" => vec![SpriteId::Terrain(TileKind::Clear)],
+        "building_house.png" => vec![
+            SpriteId::Building(BuildingKind::Residential),
+            SpriteId::Terrain(TileKind::House),
+        ],
+        "building_office.png" => vec![
+            SpriteId::Building(BuildingKind::Commercial),
+            SpriteId::Building(BuildingKind::Industrial),
+        ],
+        "station_dock.png" => vec![
+            SpriteId::Terrain(TileKind::Station),
+            SpriteId::Station(StationID(1)),
+        ],
+        "vehicle_ship.png" => [
+            Heading8::North,
+            Heading8::NorthEast,
+            Heading8::East,
+            Heading8::SouthEast,
+            Heading8::South,
+            Heading8::SouthWest,
+            Heading8::West,
+            Heading8::NorthWest,
+        ]
+        .map(|heading| SpriteId::Vehicle(VehicleKind::Ship, heading))
+        .to_vec(),
+        "tree.png" => vec![SpriteId::Terrain(TileKind::Trees)],
+        _ => Vec::new(),
+    }
+}
+
 /// Central registry caching decoded open assets and procedural fallbacks.
 #[derive(Debug, Clone, Default)]
 pub struct SpriteAtlas {
@@ -208,128 +294,29 @@ impl SpriteAtlas {
     /// Load curated OpenGFX PNG assets from a directory if present on disk.
     pub fn load_curated_assets(&mut self, base_dir: &Path) -> Result<usize, String> {
         let mut loaded = 0;
-
-        let grass_path = base_dir.join("tile_grass.png");
-        if grass_path.exists() {
-            let bytes = fs::read(&grass_path).map_err(|e| e.to_string())?;
-            let bmp = SpriteBitmap::from_png_bytes(&bytes, (32, 16))?;
-            self.register(SpriteId::Terrain(TileKind::Grass), bmp);
-            loaded += 1;
-        }
-
-        let water_path = base_dir.join("tile_water.png");
-        if water_path.exists() {
-            let bytes = fs::read(&water_path).map_err(|e| e.to_string())?;
-            let bmp = SpriteBitmap::from_png_bytes(&bytes, (32, 16))?;
-            self.register(SpriteId::Terrain(TileKind::Water), bmp.clone());
-            self.register(SpriteId::WaterSurface, bmp);
-            loaded += 1;
-        }
-
-        let house_path = base_dir.join("building_house.png");
-        if house_path.exists() {
-            let bytes = fs::read(&house_path).map_err(|e| e.to_string())?;
-            let bmp = SpriteBitmap::from_png_bytes(&bytes, (32, 48))?;
-            self.register(SpriteId::Building(BuildingKind::Residential), bmp.clone());
-            self.register(SpriteId::Terrain(TileKind::House), bmp);
-            loaded += 1;
-        }
-
-        let office_path = base_dir.join("building_office.png");
-        if office_path.exists() {
-            let bytes = fs::read(&office_path).map_err(|e| e.to_string())?;
-            let bmp = SpriteBitmap::from_png_bytes(&bytes, (32, 48))?;
-            self.register(SpriteId::Building(BuildingKind::Commercial), bmp.clone());
-            self.register(SpriteId::Building(BuildingKind::Industrial), bmp);
-            loaded += 1;
-        }
-
-        let dock_path = base_dir.join("station_dock.png");
-        if dock_path.exists() {
-            let bytes = fs::read(&dock_path).map_err(|e| e.to_string())?;
-            let bmp = SpriteBitmap::from_png_bytes(&bytes, (32, 16))?;
-            self.register(SpriteId::Terrain(TileKind::Station), bmp.clone());
-            self.register(SpriteId::Station(StationID(1)), bmp);
-            loaded += 1;
-        }
-
-        let ship_path = base_dir.join("vehicle_ship.png");
-        if ship_path.exists() {
-            let bytes = fs::read(&ship_path).map_err(|e| e.to_string())?;
-            let bmp = SpriteBitmap::from_png_bytes(&bytes, (32, 16))?;
-            for heading in [
-                Heading8::North,
-                Heading8::NorthEast,
-                Heading8::East,
-                Heading8::SouthEast,
-                Heading8::South,
-                Heading8::SouthWest,
-                Heading8::West,
-                Heading8::NorthWest,
-            ] {
-                self.register(SpriteId::Vehicle(VehicleKind::Ship, heading), bmp.clone());
-            }
-            loaded += 1;
-        }
-
-        let tree_path = base_dir.join("tree.png");
-        if tree_path.exists() {
-            let bytes = fs::read(&tree_path).map_err(|e| e.to_string())?;
-            let bmp = SpriteBitmap::from_png_bytes(&bytes, (24, 28))?;
-            self.register(SpriteId::Terrain(TileKind::Trees), bmp);
-            loaded += 1;
-        }
-
-        let shore_path = base_dir.join("tile_shore.png");
-        if shore_path.exists() {
-            let bytes = fs::read(&shore_path).map_err(|e| e.to_string())?;
-            let bmp = SpriteBitmap::from_png_bytes(&bytes, (32, 16))?;
-            self.register(SpriteId::Terrain(TileKind::Clear), bmp);
-            loaded += 1;
-        }
-
-        let slopes_dir = base_dir.join("slopes");
-        if slopes_dir.exists() {
-            for i in 0..19u8 {
-                let p = slopes_dir.join(format!("slope_{i}.png"));
-                if p.exists() {
-                    if let Ok(bytes) = fs::read(&p) {
-                        let y_offset = match i {
-                            8..=14 | 17..=18 => -8,
-                            15 => -16,
-                            _ => 0,
-                        };
-                        let origin_y = 16 - y_offset;
-                        if let Ok(bmp) = SpriteBitmap::from_png_bytes(&bytes, (32, origin_y)) {
-                            self.register(SpriteId::SlopeGrass(i), bmp);
-                            loaded += 1;
-                        }
-                    }
-                }
+        for (name, _) in CURATED_SPRITES {
+            let path = base_dir.join(name);
+            if path.exists() {
+                let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+                self.load_curated_sprite(name, &bytes)?;
+                loaded += 1;
             }
         }
-
-        let shore_dir = base_dir.join("shore");
-        if shore_dir.exists() {
-            for i in 0..8u8 {
-                let p = shore_dir.join(format!("shore_{i}.png"));
-                if p.exists() {
-                    if let Ok(bytes) = fs::read(&p) {
-                        let y_offset = match i {
-                            3 | 5 | 7 => -8,
-                            _ => 0,
-                        };
-                        let origin_y = 16 - y_offset;
-                        if let Ok(bmp) = SpriteBitmap::from_png_bytes(&bytes, (32, origin_y)) {
-                            self.register(SpriteId::SlopeShore(i), bmp);
-                            loaded += 1;
-                        }
-                    }
-                }
-            }
-        }
-
         Ok(loaded)
+    }
+
+    /// Register one curated sprite from its PNG bytes. `name` is its path in
+    /// [`CURATED_SPRITES`]; the browser has no disk to load them from.
+    pub fn load_curated_sprite(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let (_, origin) = CURATED_SPRITES
+            .iter()
+            .find(|(known, _)| *known == name)
+            .ok_or_else(|| format!("unknown sprite: {name}"))?;
+        let bitmap = SpriteBitmap::from_png_bytes(bytes, *origin)?;
+        for id in curated_sprite_ids(name) {
+            self.register(id, bitmap.clone());
+        }
+        Ok(())
     }
 
     fn create_diamond_bitmap(w: u32, h: u32, origin: (i32, i32), argb: u32) -> SpriteBitmap {

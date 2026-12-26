@@ -26,10 +26,41 @@ async function main() {
   window.addEventListener("resize", resizeCanvas);
   resizeCanvas();
 
+  // PNG bytes by sprite path, kept because every new engine needs them.
+  let sprites = [];
+
+  async function fetchSprites() {
+    const results = await Promise.allSettled(
+      WasmEngine.sprite_names().map(async (name) => {
+        const response = await fetch(`./assets/sprites/${name}`);
+        if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`);
+        return [name, new Uint8Array(await response.arrayBuffer())];
+      })
+    );
+    for (const r of results) {
+      // The engine draws a plain placeholder for a missing sprite.
+      if (r.status === "rejected") console.warn("Sprite not loaded:", r.reason);
+    }
+    return results.filter((r) => r.status === "fulfilled").map((r) => r.value);
+  }
+
+  function createEngine(seed) {
+    const created = new WasmEngine(canvas.width, canvas.height, seed);
+    for (const [name, bytes] of sprites) {
+      try {
+        created.load_sprite(name, bytes);
+      } catch (err) {
+        console.warn(`Sprite not decoded: ${name}:`, err);
+      }
+    }
+    return created;
+  }
+
   try {
     const wasmModule = await init();
     wasmMemory = wasmModule.memory;
-    engine = new WasmEngine(canvas.width, canvas.height, 42n);
+    sprites = await fetchSprites();
+    engine = createEngine(42n);
     if (statusEl) {
       statusEl.innerHTML = `<span style="color: #4ade80; font-weight: 600;">● WASM Core Online</span>`;
     }
@@ -301,7 +332,10 @@ async function main() {
     e.preventDefault();
     if (!engine) return;
     const factor = e.deltaY < 0 ? 1.15 : 0.85;
-    engine.zoom(factor);
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const y = (e.clientY - rect.top) * (canvas.height / rect.height);
+    engine.zoom_at(factor, x, y);
   });
 
   // Simulation controls
@@ -319,7 +353,7 @@ async function main() {
 
   document.getElementById("btnReset").addEventListener("click", () => {
     if (!engine) return;
-    engine = new WasmEngine(canvas.width, canvas.height, BigInt(Math.floor(Math.random() * 100000)));
+    engine = createEngine(BigInt(Math.floor(Math.random() * 100000)));
     updateTelemetry();
     renderFrame(1.0);
   });
