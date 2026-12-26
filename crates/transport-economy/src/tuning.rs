@@ -8,23 +8,16 @@ pub const CARGO_AGING_TICKS: u32 = 185;
 
 /// Ticks in one economy period. Mirrors `transport_sim::TICKS_PER_MONTH`.
 /// A month of 30 days of 74 ticks (`Ticks::DAY_TICKS`); P2 replaces this with a real calendar.
-pub const TICKS_PER_PERIOD: u32 = 30 * 74;
+pub const TICKS_PER_PERIOD: u32 = 30 * TICKS_PER_DAY;
+
+/// Ticks in a day (`Ticks::DAY_TICKS`).
+pub const TICKS_PER_DAY: u32 = 74;
 
 /// Ticks in a year: 365 days of 74 ticks. Running costs are quoted per year, as in OpenTTD.
-pub const TICKS_PER_YEAR: u32 = 365 * 74;
+pub const TICKS_PER_YEAR: u32 = 365 * TICKS_PER_DAY;
 
 /// Running cost charged for a vehicle whose engine declares none.
 pub const MIN_RUNNING_COST: i64 = 1;
-
-/// Value lost per period of age, in permille of the purchase price.
-pub const DEPRECIATION_PER_PERIOD_PERMILLE: i64 = 8;
-
-/// Floor on retained value, in permille. A vehicle is never worth nothing.
-pub const DEPRECIATION_FLOOR_PERMILLE: i64 = 200;
-
-/// Share of depreciated value recovered when selling, in permille. The gap is
-/// the dealer's cut, and it is what makes churning a fleet expensive.
-pub const RESALE_PERMILLE: i64 = 800;
 
 /// Prices of OpenTTD without inflation, at medium construction and vehicle costs
 /// (`table/pricebase.h`, after `RecomputePrices`). `tests/oracle/build_prices.tsv` checks them.

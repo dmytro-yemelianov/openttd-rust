@@ -21,30 +21,19 @@ pub fn running_cost(kind: VehicleKind, yearly: Money) -> Money {
     Money(cost.max(tuning::MIN_RUNNING_COST))
 }
 
-/// Book value of a vehicle after `age_periods`, floored at
-/// [`tuning::DEPRECIATION_FLOOR_PERMILLE`] of its purchase price.
+/// What a vehicle bought for `price` is worth, and sells for, after `age_days`: it loses 1/256 every 8 days.
 ///
-/// Non-increasing in `age_periods`; never negative.
-pub fn depreciated_value(purchase_price: Money, age_periods: u32) -> Money {
-    let lost = (age_periods as i64).saturating_mul(tuning::DEPRECIATION_PER_PERIOD_PERMILLE);
-    let retained = (1_000 - lost).max(tuning::DEPRECIATION_FLOOR_PERMILLE);
-    Money(
-        purchase_price
-            .0
-            .max(0)
-            .saturating_mul(retained)
-            .saturating_div(1_000),
-    )
-}
-
-/// Cash recovered from selling a vehicle: its book value less the dealer's cut.
-pub fn resale_value(purchase_price: Money, age_periods: u32) -> Money {
-    let book = depreciated_value(purchase_price, age_periods);
-    Money(
-        book.0
-            .saturating_mul(tuning::RESALE_PERMILLE)
-            .saturating_div(1_000),
-    )
+/// C++: vehicle.cpp DecreaseVehicleValue
+pub fn vehicle_value(price: Money, age_days: u32) -> Money {
+    let mut value = price.0.max(0);
+    for _ in 0..age_days / 8 {
+        let lost = value >> 8;
+        if lost == 0 {
+            break;
+        }
+        value -= lost;
+    }
+    Money(value)
 }
 
 /// What one company owns, in the pieces that OpenTTD counts for the upkeep (`CompanyInfrastructure`).
@@ -240,28 +229,22 @@ mod tests {
 
     #[test]
     fn a_new_vehicle_is_worth_its_purchase_price() {
-        assert_eq!(depreciated_value(Money(10_000), 0), Money(10_000));
+        assert_eq!(vehicle_value(Money(10_000), 0), Money(10_000));
+        assert_eq!(vehicle_value(Money(10_000), 7), Money(10_000));
     }
 
     #[test]
     fn value_falls_with_age() {
-        let young = depreciated_value(Money(10_000), 10);
-        let old = depreciated_value(Money(10_000), 60);
+        let young = vehicle_value(Money(10_000), 300);
+        let old = vehicle_value(Money(10_000), 1_800);
         assert!(old < young);
     }
 
+    /// 255 >> 8 is nothing, so the last 255 are never lost.
     #[test]
     fn value_never_falls_below_the_floor() {
-        let ancient = depreciated_value(Money(10_000), 1_000_000);
-        assert_eq!(ancient, Money(2_000));
-    }
-
-    #[test]
-    fn resale_is_less_than_book_value() {
-        let book = depreciated_value(Money(10_000), 20);
-        let resale = resale_value(Money(10_000), 20);
-        assert!(resale < book);
-        assert!(resale > Money::ZERO);
+        let ancient = vehicle_value(Money(10_000), u32::MAX);
+        assert_eq!(ancient, Money(255));
     }
 
     #[test]

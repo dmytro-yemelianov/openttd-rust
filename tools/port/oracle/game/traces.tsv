@@ -9,3 +9,5 @@ bridge_prices	tunnelbridge_cmd.cpp	CalcBridgeLenCostFactor
 tunnel_prices	tunnelbridge_cmd.cpp	CmdBuildTunnel
 upkeep	core/math_func.cpp	IntSqrt
 upkeep	economy.cpp	CompaniesGenStatistics
+air_run	aircraft_cmd.cpp	UpdateAircraftSpeed
+vehicle_value	vehicle.cpp	DecreaseVehicleValue

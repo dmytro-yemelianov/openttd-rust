@@ -23,7 +23,7 @@ cp tools/port/oracle/game/*.nut "$tmp/ai/recorder/"
 cp tools/port/oracle/game/openttd.cfg "$tmp/"
 cp "$gfx" "$tmp/baseset/"
 # The drives start in 1950; the later years only list what is sold then.
-for run in 1950:12000 1975:400 2000:400; do
+for run in 1950:18000 1975:400 2000:400; do
   (cd "$tmp" && "$src/build/openttd" -X -x -c "$tmp/openttd.cfg" -t "${run%:*}" -g -G 1 -snull -mnull -vnull:ticks="${run#*:}" -d script=4) \
     >>"$tmp/log" 2>&1 </dev/null
 done

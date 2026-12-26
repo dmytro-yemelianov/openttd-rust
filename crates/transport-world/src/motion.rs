@@ -1,6 +1,6 @@
 //! How fast vehicles go, ported from OpenTTD: speed, acceleration and progress over a tile.
 //!
-//! Only flat, straight, axis-parallel driving so far: no slopes, curves, bridges' speed limits or braking.
+//! Only flat, straight, axis-parallel movement so far: no slopes, curves or bridges' speed limits; only aircraft brake.
 
 use serde::{Deserialize, Serialize};
 
@@ -36,8 +36,31 @@ pub struct GroundDrive {
     air_drag: i64,
 }
 
+/// How fast an aircraft may go in a part of its flight, in km/h-ish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AirLimit {
+    /// As fast as it can.
+    None,
+    /// At once.
+    Hard(u16),
+    /// Slow down to it gradually.
+    Soft(u16),
+}
+
+impl AirLimit {
+    // The `SPEED_LIMIT_*` constants of OpenTTD, times the plane speed factor.
+    pub const TAXI: Self = Self::Hard(50 * PLANE_SPEED);
+    pub const APPROACH: Self = Self::Soft(230 * PLANE_SPEED);
+    pub const BRAKE: Self = Self::Soft(50 * PLANE_SPEED);
+}
+
+/// `vehicle.plane_speed`: aircraft cover a quarter of the distance that their speed says.
+const PLANE_SPEED: u16 = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drive {
+    /// `max_speed` in km/h-ish, `acceleration` as in the engine table.
+    Air { max_speed: u16, acceleration: u16, limit: AirLimit },
     Ship { max_speed: u16, acceleration: u16 },
     Ground(GroundDrive),
 }
@@ -94,15 +117,20 @@ impl GroundDrive {
 }
 
 impl Drive {
-    /// OpenTTD moves a train twice per tick (`Train::Tick`), everything else once.
+    /// OpenTTD moves trains and aircraft twice per tick (`Train::Tick`, `Aircraft::Tick`), everything else once.
     pub fn runs_per_tick(&self) -> u8 {
-        if matches!(self, Drive::Ground(g) if g.is_train) { 2 } else { 1 }
+        match self {
+            Drive::Ground(g) if g.is_train => 2,
+            Drive::Air { .. } => 2,
+            _ => 1,
+        }
     }
 
     /// Speed in km/h-ish, as players see it.
     pub fn display_speed(&self, speed: u16) -> u16 {
         match self {
             Drive::Ground(g) if g.is_train => speed,
+            Drive::Air { .. } => speed,
             _ => speed / 2,
         }
     }
@@ -122,13 +150,43 @@ impl Motion {
                 self.speed = self.speed.saturating_add(*acceleration).min(*max_speed);
             }
             Drive::Ground(ground) => self.update_speed(ground),
+            Drive::Air { max_speed, acceleration, limit } => {
+                self.update_air_speed(*max_speed, *acceleration, *limit);
+                let total = u32::from(self.speed / PLANE_SPEED) + u32::from(self.progress);
+                self.progress = total as u8;
+                return self.make_steps(total >> 8);
+            }
         }
         // C++: vehicle_base.h GetAdvanceSpeed
         let total = u32::from(self.speed) * 3 / 4 + u32::from(self.progress);
         self.progress = (total % STEP_PROGRESS) as u8;
-        let steps = u32::from(self.step) + total / STEP_PROGRESS;
+        self.make_steps(total / STEP_PROGRESS)
+    }
+
+    fn make_steps(&mut self, steps: u32) -> u8 {
+        let steps = u32::from(self.step) + steps;
         self.step = (steps % u32::from(STEPS_PER_TILE)) as u8;
         (steps / u32::from(STEPS_PER_TILE)) as u8
+    }
+
+    /// C++: aircraft_cmd.cpp UpdateAircraftSpeed
+    fn update_air_speed(&mut self, max_speed: u16, acceleration: u16, limit: AirLimit) {
+        let (speed, max_speed) = (u32::from(self.speed), u32::from(max_speed));
+        let (mut limit, mut hard) = match limit {
+            AirLimit::None => (u32::from(u16::MAX), true),
+            AirLimit::Hard(l) => (u32::from(l), true),
+            AirLimit::Soft(l) => (u32::from(l), false),
+        };
+        if max_speed < limit {
+            hard &= speed >= limit;
+            limit = max_speed;
+        }
+        let total = u32::from(self.subspeed) + u32::from(acceleration) * 77;
+        self.subspeed = total as u8;
+        if !hard && speed > limit {
+            limit = speed - (speed * speed / 16384 / u32::from(PLANE_SPEED)).max(1);
+        }
+        self.speed = (speed + (total >> 8)).min(limit) as u16;
     }
 
     /// C++: ground_vehicle.hpp DoUpdateSpeed

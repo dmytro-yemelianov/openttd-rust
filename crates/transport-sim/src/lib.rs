@@ -32,6 +32,7 @@ use transport_types::{
     RoadBits, RoadStopType, RoadType, StationID, TileIndex, TownID, TunnelID, VehicleID,
 };
 use transport_world::map::{Map, MapSize};
+use transport_world::motion::AirLimit;
 use transport_world::{definitions::*, entities::*, industry::*, road::*, town::*};
 
 /// Simulation tick duration of a standard economic accounting month
@@ -1142,10 +1143,7 @@ impl Simulator {
                         v.current_order = Some(OrderIndex(((current_idx + 1) % orders_len) as u16));
                         v.state = VehicleState::Loading;
                     }
-                    if let Some(c) = self.world.aircraft.get_mut(&vehicle_id) {
-                        c.speed_kmh = 0;
-                        c.target_speed_kmh = 0;
-                    }
+                    self.world.stop_vehicle(vehicle_id);
                     return;
                 }
 
@@ -1170,11 +1168,9 @@ impl Simulator {
                         c.assigned_gate = None;
                         if is_vtol {
                             c.altitude_z = 8;
-                            c.target_speed_kmh = c.def.max_speed_kmh;
                             c.flight_state = transport_types::AircraftFlightState::Climbing { target_altitude: 32 };
                         } else {
                             c.assigned_runway = rw_slot;
-                            c.target_speed_kmh = 40;
                             c.flight_state = transport_types::AircraftFlightState::TaxiingToRunway {
                                 target_runway: rw_slot.unwrap_or(0),
                             };
@@ -1193,10 +1189,10 @@ impl Simulator {
                     let threshold = self.world.airports.get(&dep_id).and_then(|a| a.runway_threshold(target_runway as usize));
                     if let Some(thresh) = threshold {
                         if vehicle_pos == thresh {
+                            self.world.stop_vehicle(vehicle_id);
                             let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
-                            c.target_speed_kmh = c.def.max_speed_kmh / 2;
                             c.flight_state = transport_types::AircraftFlightState::TakeoffRun { runway_idx: target_runway };
-                        } else {
+                        } else if self.world.fly_aircraft(vehicle_id, AirLimit::TAXI).1 {
                             let next = step_towards(vehicle_pos, thresh, &self.world.map);
                             if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
                                 v.position = next;
@@ -1210,17 +1206,15 @@ impl Simulator {
                 if let Some(dep_id) = dep_apt_id {
                     let end_pos = self.world.airports.get(&dep_id).and_then(|a| a.runway_end(runway_idx as usize));
                     if let Some(end) = end_pos {
-                        let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
-                        c.step_speed(0.033);
+                        let (_, moved) = self.world.fly_aircraft(vehicle_id, AirLimit::None);
                         if vehicle_pos == end {
                             let dep_apt = self.world.airports.get_mut(&dep_id).unwrap();
                             dep_apt.release_runway(runway_idx as usize, vehicle_id);
                             let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
                             c.assigned_runway = None;
                             c.altitude_z = 10;
-                            c.target_speed_kmh = c.def.max_speed_kmh;
                             c.flight_state = transport_types::AircraftFlightState::Climbing { target_altitude: 48 };
-                        } else {
+                        } else if moved {
                             let next = step_towards(vehicle_pos, end, &self.world.map);
                             if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
                                 v.position = next;
@@ -1230,34 +1224,40 @@ impl Simulator {
                 }
             }
             transport_types::AircraftFlightState::Climbing { target_altitude } => {
+                let (steps, moved) = self.world.fly_aircraft(vehicle_id, AirLimit::None);
                 let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
-                c.step_speed(0.033);
-                c.altitude_z = (c.altitude_z + 8).min(target_altitude);
-                let next = step_towards(vehicle_pos, dest_apt.top_left, &self.world.map);
-                if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
-                    v.position = next;
-                }
-                if c.altitude_z >= target_altitude {
+                c.altitude_z = c.altitude_z.saturating_add(steps).min(target_altitude);
+                let is_up = c.altitude_z >= target_altitude;
+                if is_up {
                     c.flight_state = transport_types::AircraftFlightState::Cruising { altitude: target_altitude };
+                }
+                if is_vtol {
+                    // A helicopter rises on the spot and starts to fly from standstill.
+                    if is_up {
+                        self.world.stop_vehicle(vehicle_id);
+                    }
+                } else if moved {
+                    let next = step_towards(vehicle_pos, dest_apt.top_left, &self.world.map);
+                    if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
+                        v.position = next;
+                    }
                 }
             }
             transport_types::AircraftFlightState::Cruising { altitude: _ } => {
+                let (_, moved) = self.world.fly_aircraft(vehicle_id, AirLimit::None);
                 let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
-                c.step_speed(0.033);
                 let dist = (vehicle_pos.x as i32 - dest_apt.top_left.x as i32).abs().max(
                     (vehicle_pos.y as i32 - dest_apt.top_left.y as i32).abs()
                 );
                 if dist <= 3 {
                     if is_vtol {
                         c.flight_state = transport_types::AircraftFlightState::DescentApproach { target_runway: 0 };
-                        c.target_speed_kmh = 60;
                     } else {
                         let dest_apt_mut = self.world.airports.get_mut(&dest_apt.id).unwrap();
                         if let Some(rw_idx) = dest_apt_mut.find_available_runway() {
                             dest_apt_mut.reserve_runway(rw_idx, vehicle_id);
                             let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
                             c.assigned_runway = Some(rw_idx as u8);
-                            c.target_speed_kmh = c.def.max_speed_kmh / 3;
                             c.flight_state = transport_types::AircraftFlightState::DescentApproach {
                                 target_runway: rw_idx as u8,
                             };
@@ -1270,7 +1270,7 @@ impl Simulator {
                             };
                         }
                     }
-                } else {
+                } else if moved {
                     let next = step_towards(vehicle_pos, dest_apt.top_left, &self.world.map);
                     if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
                         v.position = next;
@@ -1283,7 +1283,6 @@ impl Simulator {
                     dest_apt_mut.reserve_runway(rw_idx, vehicle_id);
                     let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
                     c.assigned_runway = Some(rw_idx as u8);
-                    c.target_speed_kmh = c.def.max_speed_kmh / 3;
                     c.flight_state = transport_types::AircraftFlightState::DescentApproach {
                         target_runway: rw_idx as u8,
                     };
@@ -1302,10 +1301,13 @@ impl Simulator {
                     dest_apt.runway_threshold(target_runway as usize).unwrap_or(dest_apt.top_left)
                 };
 
+                let (steps, moved) = self.world.fly_aircraft(vehicle_id, AirLimit::APPROACH);
                 let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
-                c.step_speed(0.033);
-                c.altitude_z = c.altitude_z.saturating_sub(8);
-                let next = step_towards(vehicle_pos, target_pos, &self.world.map);
+                // A helicopter goes down only above its pad.
+                if !is_vtol || vehicle_pos == target_pos {
+                    c.altitude_z = c.altitude_z.saturating_sub(steps);
+                }
+                let next = if moved { step_towards(vehicle_pos, target_pos, &self.world.map) } else { vehicle_pos };
                 if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
                     v.position = next;
                 }
@@ -1317,8 +1319,7 @@ impl Simulator {
                         let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
                         c.assigned_gate = Some(0);
                         c.flight_state = transport_types::AircraftFlightState::ParkedAtGate { gate_idx: 0 };
-                        c.speed_kmh = 0;
-                        c.target_speed_kmh = 0;
+                        self.world.stop_vehicle(vehicle_id);
                         if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
                             v.current_order = Some(OrderIndex(((current_idx + 1) % orders_len) as u16));
                             v.state = VehicleState::Loading;
@@ -1326,14 +1327,12 @@ impl Simulator {
                     } else {
                         let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
                         c.flight_state = transport_types::AircraftFlightState::Touchdown { runway_idx: target_runway };
-                        c.target_speed_kmh = 30;
                     }
                 }
             }
             transport_types::AircraftFlightState::Touchdown { runway_idx } => {
                 let end_pos = dest_apt.runway_end(runway_idx as usize).unwrap_or(dest_apt.top_left);
-                let c = self.world.aircraft.get_mut(&vehicle_id).unwrap();
-                c.step_speed(0.033);
+                let (_, moved) = self.world.fly_aircraft(vehicle_id, AirLimit::BRAKE);
                 if vehicle_pos == end_pos {
                     let dest_apt_mut = self.world.airports.get_mut(&dest_apt.id).unwrap();
                     dest_apt_mut.release_runway(runway_idx as usize, vehicle_id);
@@ -1347,8 +1346,7 @@ impl Simulator {
                     c.flight_state = transport_types::AircraftFlightState::TaxiingToGate {
                         target_gate: gate_idx as u8,
                     };
-                    c.target_speed_kmh = 30;
-                } else {
+                } else if moved {
                     let next = step_towards(vehicle_pos, end_pos, &self.world.map);
                     if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
                         v.position = next;
@@ -1362,13 +1360,12 @@ impl Simulator {
                     c.flight_state = transport_types::AircraftFlightState::ParkedAtGate {
                         gate_idx: target_gate,
                     };
-                    c.speed_kmh = 0;
-                    c.target_speed_kmh = 0;
+                    self.world.stop_vehicle(vehicle_id);
                     if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
                         v.current_order = Some(OrderIndex(((current_idx + 1) % orders_len) as u16));
                         v.state = VehicleState::Loading;
                     }
-                } else {
+                } else if self.world.fly_aircraft(vehicle_id, AirLimit::TAXI).1 {
                     let next = step_towards(vehicle_pos, target_gate_tile, &self.world.map);
                     if let Some(v) = self.world.vehicles.get_mut(&vehicle_id) {
                         v.position = next;

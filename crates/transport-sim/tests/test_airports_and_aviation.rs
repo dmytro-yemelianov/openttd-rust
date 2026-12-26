@@ -292,7 +292,7 @@ fn test_fixed_wing_flight_state_cycle() {
     let mut saw_descent = false;
     let mut saw_touchdown = false;
 
-    for _ in 0..200 {
+    for _ in 0..2_000 {
         sim.tick();
         let ac = sim.world.aircraft.get(&plane_vid).unwrap();
         match ac.flight_state {
@@ -488,14 +488,16 @@ fn test_helicopter_vtol_point_to_point() {
     }
 
     // Helicopter should take off vertically without runway
+    let pad = sim.world.vehicles[&heli_vid].position;
     let mut saw_vtol_climb = false;
     let mut saw_cruise = false;
 
-    for _ in 0..100 {
+    for _ in 0..1_500 {
         sim.tick();
         let ac = sim.world.aircraft.get(&heli_vid).unwrap();
         if matches!(ac.flight_state, AircraftFlightState::Climbing { .. }) {
             saw_vtol_climb = true;
+            assert_eq!(sim.world.vehicles[&heli_vid].position, pad, "it rises on the spot");
         }
         if matches!(ac.flight_state, AircraftFlightState::Cruising { .. }) {
             saw_cruise = true;
@@ -504,6 +506,10 @@ fn test_helicopter_vtol_point_to_point() {
 
     assert!(saw_vtol_climb, "Helicopter must perform vertical climb directly from helipad");
     assert!(saw_cruise, "Helicopter must cruise towards target helipad");
+    let landed = sim.world.aircraft.get(&heli_vid).unwrap();
+    assert!(matches!(landed.flight_state, AircraftFlightState::ParkedAtGate { .. }), "{:?}", landed.flight_state);
+    assert_eq!((landed.speed_kmh, landed.altitude_z), (0, 0));
+    assert_eq!(sim.world.vehicles[&heli_vid].position, TileIndex::new(25, 25));
 }
 
 #[test]

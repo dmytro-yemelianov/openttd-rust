@@ -234,15 +234,6 @@ impl AircraftType {
         }
     }
 
-    /// Maximum cruising airspeed in km/h.
-    pub const fn max_speed_kmh(self) -> u16 {
-        match self {
-            Self::SmallPropeller => 240,
-            Self::PassengerJetliner => 780,
-            Self::Helicopter => 210,
-        }
-    }
-
     /// Standard passenger seating capacity.
     pub const fn passenger_capacity(self) -> u32 {
         match self {

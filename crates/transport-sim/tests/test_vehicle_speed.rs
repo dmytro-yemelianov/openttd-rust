@@ -86,3 +86,38 @@ fn the_kernel_drives_a_bus_as_fast_as_openttd() {
     kernel.register_driver(MovementDriver::new());
     check((0..900).map(|_| { kernel.tick().unwrap(); i64::from(kernel.world.vehicles[&bus].position.x) }).collect());
 }
+
+/// `tests/oracle/air_run.tsv`: a Sampson U52 between two small airports. Tiles -7 to -56 are the straight flight.
+#[test]
+fn a_plane_flies_as_fast_as_openttd() {
+    use transport_types::aviation::{AircraftType, AirportType};
+
+    let mut sim = Simulator::new(MapSize::new(64, 32));
+    let company_id = CompanyID(1);
+    sim.world.companies.insert(company_id, Company::new(company_id, "Air Co".into(), Money(100_000), 0));
+    let mut airport = |x| {
+        let command = Command::BuildAirport { company_id, top_left: TileIndex::new(x, 5), airport_type: AirportType::SmallAirfield };
+        let CommandSuccess::AirportBuilt { airport_id, station_id } = success(sim.process_command(command)) else { panic!() };
+        (airport_id, station_id)
+    };
+    let (airport_id, _) = airport(2);
+    let (_, station_id) = airport(56);
+    let CommandSuccess::AircraftPurchased(plane) =
+        success(sim.process_command(Command::PurchaseAircraft { company_id, airport_id, aircraft_type: AircraftType::SmallPropeller }))
+    else { panic!() };
+    let order_list_id = sim.world.vehicles[&plane].orders;
+    let order = OrderType::GoToStation { station_id, conditions: None };
+    success(sim.process_command(Command::AddOrderToList { order_list_id, order }));
+
+    let flight = |positions: Vec<i64>, tiles: std::ops::Range<i64>| {
+        let ticks = positions.iter().filter(|x| tiles.contains(x)).count();
+        ticks as f64 / (tiles.end - tiles.start) as f64
+    };
+    let ours = flight((0..2000).map(|_| { sim.tick(); i64::from(sim.world.vehicles[&plane].position.x) }).collect(), 15..50);
+    let path = format!("{}/../../tests/oracle/air_run.tsv", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(path).unwrap();
+    // The plane comes back later: take the way there only.
+    let there = text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split(' ').nth(1).unwrap().parse().unwrap()).take(1500).collect();
+    let theirs = flight(there, -56..-6);
+    assert!((ours - theirs).abs() < 0.2, "ticks per tile: Rust {ours}, OpenTTD {theirs}");
+}

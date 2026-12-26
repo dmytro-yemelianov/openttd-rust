@@ -379,10 +379,8 @@ fn test_sell_vehicle_via_microkernel_command_queue() {
     assert!(kernel.world.vehicles.contains_key(&vehicle_id));
     let money_after_purchase = kernel.world.companies[&company_id].money;
 
-    // Sold one tick after purchase: age_periods == 0 (well under one
-    // economy period), so depreciated_value(32500, 0) == 32500
-    // and resale_value = 32500 * RESALE_PERMILLE(800) / 1000 == 26000.
-    let expected_proceeds = Money(26_000);
+    // Sold one tick after purchase: nothing is lost yet.
+    let expected_proceeds = Money(32_500);
 
     command_queue.submit(
         3,
@@ -3229,12 +3227,15 @@ fn purchase_aircraft_charges_the_same_amount_via_simulator_and_microkernel() {
 // execute_command`'s copy instead read `ctx.tick`, the tick value
 // `Microkernel::tick()` hands `Phase::Ingress` (where command handling runs)
 // BEFORE that same cycle's own end-of-cycle `advance_tick()`. For a vehicle
-// sold in the exact cycle that crosses a period boundary, this priced the
+// sold in the exact cycle in which it loses value, this priced the
 // API path's sale one whole depreciation step younger than the identical
 // sale on the Simulator path. Fixed by having the API driver compute age
 // from `Ticks(ctx.tick.0 + 1)`, matching the "advanced tick" convention
 // `EconomyDriver` already uses for periodic running costs.
 // ---------------------------------------------------------------------------
+
+/// A vehicle loses value every 8 days of 74 ticks; this is the fourth time.
+const VALUE_DROP_TICK: u32 = 4 * 8 * 74;
 
 /// Sells an identical vehicle (same engine, same age at time of sale) via
 /// both dispatch paths and asserts identical proceeds, with the sale
@@ -3247,7 +3248,7 @@ fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_perio
 
     // -- `Simulator::process_command_unified` path: every setup command is
     // an immediate `process_command` call (no `tick()` involved), so
-    // `built_at == Ticks(0)`; then exactly `TICKS_PER_MONTH` `tick()` calls to reach
+    // `built_at == Ticks(0)`; then exactly `VALUE_DROP_TICK` `tick()` calls to reach
     // the period boundary, then an immediate (untracked) sale. --
     let mut sim = Simulator::new(MapSize::new(16, 16));
     let sim_company = CompanyID(1);
@@ -3271,7 +3272,7 @@ fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_perio
     };
     assert_eq!(sim.world.vehicles[&sim_vehicle_id].built_at, Ticks(0));
 
-    for _ in 0..transport_sim::TICKS_PER_MONTH {
+    for _ in 0..VALUE_DROP_TICK {
         sim.tick();
     }
     let sim_before_sale = sim.world.companies[&sim_company].money;
@@ -3284,8 +3285,8 @@ fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_perio
     };
     assert_eq!(
         sim_proceeds,
-        Money(25_792),
-        "one month old: 32500 less 8 permille, times RESALE_PERMILLE(800) / 1000"
+        Money(31_998),
+        "32 days old: 32500 less 1/256 four times: 126, 126, 125, 125"
     );
     let sim_delta = sim_before_sale.saturating_sub(sim.world.companies[&sim_company].money);
     assert_eq!(
@@ -3354,10 +3355,10 @@ fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_perio
         .expect("vehicle must exist");
     assert_eq!(kernel.world.vehicles[&api_vehicle_id].built_at, Ticks(0));
 
-    for _ in 0..transport_sim::TICKS_PER_MONTH - 2 {
+    for _ in 0..VALUE_DROP_TICK - 2 {
         kernel.tick().unwrap();
     }
-    assert_eq!(kernel.world.tick, Ticks(transport_sim::TICKS_PER_MONTH - 1));
+    assert_eq!(kernel.world.tick, Ticks(VALUE_DROP_TICK - 1));
 
     let api_before_sale = kernel.world.companies[&api_company].money;
     command_queue.submit(
@@ -3369,8 +3370,8 @@ fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_perio
         },
         CapabilityToken::Company(api_company),
     );
-    kernel.tick().unwrap(); // the month's last tick(): the sale sees ctx.tick one short of the boundary
-    assert_eq!(kernel.world.tick, Ticks(transport_sim::TICKS_PER_MONTH));
+    kernel.tick().unwrap(); // the sale sees ctx.tick one short of the drop
+    assert_eq!(kernel.world.tick, Ticks(VALUE_DROP_TICK));
     let api_proceeds = kernel.world.companies[&api_company]
         .money
         .saturating_sub(api_before_sale);
@@ -3379,7 +3380,7 @@ fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_perio
     assert_eq!(
         sim_proceeds, api_proceeds,
         "selling the identical vehicle at the identical wall-clock moment \
-         (one month of completed ticks since purchase) must pay identical proceeds \
+         (32 days of completed ticks since purchase) must pay identical proceeds \
          on both dispatch paths: Simulator {sim_proceeds:?} vs microkernel \
          {api_proceeds:?}"
     );
