@@ -14,7 +14,7 @@ use transport_economy::{delivery_revenue, CargoPaymentParams};
 use transport_types::unit::{CargoAmount, Money, Ticks};
 use transport_types::{CargoType, StationID, TileIndex};
 use transport_world::cargo_packet::CargoPacket;
-use transport_world::{Cargo, Station};
+use transport_world::Station;
 
 /// Manhattan distance in tiles between two map positions.
 pub fn manhattan_distance(a: TileIndex, b: TileIndex) -> u32 {
@@ -31,13 +31,9 @@ pub fn manhattan_distance(a: TileIndex, b: TileIndex) -> u32 {
 /// Computed per matching packet, using that packet's `source_station` (for
 /// distance to `dest_pos`) and `loaded_at_tick` (for transit time); `amount`
 /// remains authoritative for how many units are actually paid for. Units of
-/// `amount` with no matching packet in `drained_packets` -- for example
-/// cargo a test fixture seeded directly onto a vehicle, bypassing every
-/// mutation site that maintains `packets` -- are paid via
-/// `delivery_revenue(n, 0, 0, params)` (which still floors at
-/// `MIN_DELIVERY_REVENUE`) rather than nothing. Never pays for more than
-/// `amount` units of this cargo type, even if `drained_packets` overstates
-/// it.
+/// `amount` with no matching packet in `drained_packets` have travelled no
+/// known distance and pay nothing. Never pays for more than `amount` units of
+/// this cargo type, even if `drained_packets` overstates it.
 pub fn cargo_delivery_revenue(
     drained_packets: &[CargoPacket],
     cargo_type: CargoType,
@@ -45,20 +41,10 @@ pub fn cargo_delivery_revenue(
     dest_pos: TileIndex,
     current_tick: Ticks,
     stations: &BTreeMap<StationID, Station>,
-    cargo_types: &BTreeMap<CargoType, Cargo>,
 ) -> Money {
-    let cargo_params = cargo_types
-        .get(&cargo_type)
-        .map(|c| CargoPaymentParams {
-            payment_factor: c.payment_factor,
-            payment_factor_percentage: c.payment_factor_percentage,
-            penalty_factor: c.penalty_factor,
-        })
-        .unwrap_or(CargoPaymentParams {
-            payment_factor: 0,
-            payment_factor_percentage: 0,
-            penalty_factor: 0,
-        });
+    let Some(cargo_params) = CargoPaymentParams::of(cargo_type) else {
+        return Money::ZERO; // OpenTTD pays nothing for a cargo that does not exist
+    };
 
     let mut revenue = Money(0);
     let mut accounted: u32 = 0;
@@ -81,13 +67,6 @@ pub fn cargo_delivery_revenue(
         accounted = accounted.saturating_add(take);
     }
 
-    if amount.0 > accounted {
-        let uncovered = amount.0 - accounted;
-        revenue.0 = revenue
-            .0
-            .saturating_add(delivery_revenue(uncovered, 0, 0, cargo_params).0);
-    }
-
     revenue
 }
 
@@ -96,23 +75,9 @@ mod tests {
     use super::*;
     use transport_types::{CargoPacketID, StationID};
 
-    fn cargo_types_with_default(cargo_type: CargoType) -> BTreeMap<CargoType, Cargo> {
-        let mut map = BTreeMap::new();
-        map.insert(
-            cargo_type,
-            Cargo::new(
-                cargo_type,
-                "Test".to_string(),
-                transport_types::enum_::CargoClass::Bulk,
-            ),
-        );
-        map
-    }
-
     #[test]
     fn pays_zero_for_zero_amount() {
         let stations = BTreeMap::new();
-        let cargo_types = cargo_types_with_default(CargoType(0));
         let revenue = cargo_delivery_revenue(
             &[],
             CargoType(0),
@@ -120,16 +85,14 @@ mod tests {
             TileIndex::new(0, 0),
             Ticks(0),
             &stations,
-            &cargo_types,
         );
         assert_eq!(revenue, Money::ZERO);
     }
 
     #[test]
-    fn falls_back_to_zero_distance_and_transit_when_no_packet_matches() {
+    fn units_without_a_packet_pay_nothing() {
         let stations = BTreeMap::new();
-        let cargo_types = cargo_types_with_default(CargoType(0));
-        // No packets at all: every unit is unaccounted-for and falls back.
+        // No packets at all: nothing says how far the units came.
         let fallback = cargo_delivery_revenue(
             &[],
             CargoType(0),
@@ -137,9 +100,8 @@ mod tests {
             TileIndex::new(50, 50),
             Ticks(1000),
             &stations,
-            &cargo_types,
         );
-        assert!(fallback > Money::ZERO);
+        assert_eq!(fallback, Money::ZERO);
 
         // Same amount, but with a packet naming a real, distant, old load:
         // this must pay more than the fallback did.
@@ -162,7 +124,6 @@ mod tests {
             TileIndex::new(50, 50),
             Ticks(20),
             &stations_with_origin,
-            &cargo_types,
         );
         assert!(
             with_provenance > fallback,
@@ -178,7 +139,6 @@ mod tests {
             StationID(1),
             Station::new(StationID(1), "Origin".into(), vec![TileIndex::new(0, 0)]),
         );
-        let cargo_types = cargo_types_with_default(CargoType(0));
         // The packet claims 100 units, but only 10 were actually unloaded
         // (`amount`): revenue must be capped at 10 units' worth, not 100.
         let packets = vec![CargoPacket::new(
@@ -195,7 +155,6 @@ mod tests {
             TileIndex::new(10, 0),
             Ticks(10),
             &stations,
-            &cargo_types,
         );
         let uncapped = cargo_delivery_revenue(
             &packets,
@@ -204,7 +163,6 @@ mod tests {
             TileIndex::new(10, 0),
             Ticks(10),
             &stations,
-            &cargo_types,
         );
         assert!(capped < uncapped);
     }

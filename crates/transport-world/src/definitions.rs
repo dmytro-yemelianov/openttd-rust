@@ -54,16 +54,12 @@ impl Engine {
     }
 }
 
-/// Definition of a cargo type
+/// Definition of a cargo type. What it pays is in `transport_economy::CargoPaymentParams::of`.
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Cargo {
     pub id: CargoType,
     pub name: String,
     pub class: CargoClass,
-    pub payment_factor: u16,           // Base payment per unit per tile?
-    pub payment_factor_percentage: u8, // Percentage of payment factor?
-    pub penalty_factor: u8,            // Penalty for late delivery?
-                                       // TODO: more fields (weight, etc.)
 }
 
 impl Cargo {
@@ -72,9 +68,6 @@ impl Cargo {
             id,
             name,
             class,
-            payment_factor: 0,
-            payment_factor_percentage: 0,
-            penalty_factor: 0,
         }
     }
 }

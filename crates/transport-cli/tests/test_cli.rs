@@ -32,21 +32,11 @@ fn test_cli_game_app_lifecycle_and_rendering() {
 ///
 /// A vehicle sits at a destination station 10 tiles from its cargo's source
 /// station, carrying 40 units loaded on tick 0, delivered on tick 0 (so
-/// `transit_ticks == 0`, the "< 50 ticks" decay bucket). The cargo type is
-/// unregistered, so `delivery_revenue` resolves to the tuning defaults
-/// (payment_factor 150, payment_factor_percentage 100, penalty_factor 0).
+/// `transit_ticks == 0`).
 ///
-/// Hand-computed expected revenue, following `delivery_revenue`'s exact
-/// order of operations (count * distance * factor * percentage /
-/// PERCENT_BASE * decay / PERMILLE_BASE / REVENUE_SCALE_DIVISOR), with
-/// transit_ticks = 0 falling in the "< 50 ticks" decay bucket (1300
-/// permille):
-///   40 * 10               = 400
-///   400 * 150             = 60,000
-///   60,000 * 100 / 100    = 60,000    (percentage, no-op)
-///   60,000 * 1300         = 78,000,000
-///   78,000,000 / 1000     = 78,000    (PERMILLE_BASE)
-///   78,000 / 1000         = 78        (REVENUE_SCALE_DIVISOR)
+/// Hand-computed, following OpenTTD's GetTransportedGoodsIncome for passengers
+/// (price 3185, full time factor 255 because no transit period has passed):
+///   40 * 10 * 255 * 3185 / 2^21 = 154 (truncates)
 #[test]
 fn test_step_tick_pays_real_cargo_delivery_revenue_into_the_ledger() {
     use transport_types::enum_::{OrderType, VehicleKind};
@@ -56,7 +46,7 @@ fn test_step_tick_pays_real_cargo_delivery_revenue_into_the_ledger() {
     use transport_world::entities::Vehicle;
     use transport_world::Station;
 
-    const EXPECTED_REVENUE: i64 = 78;
+    const EXPECTED_REVENUE: i64 = 154;
 
     let mut app = GameApp::new(ScenarioDefinition::default());
     let company_id = app.company_id;

@@ -10,16 +10,13 @@
 
 use transport_economy::{delivery_revenue, CargoPaymentParams};
 use transport_types::unit::Money;
+use transport_types::CargoType;
 
 #[test]
 fn a_fast_long_haul_beats_a_slow_one_of_the_same_size() {
-    let cargo = CargoPaymentParams {
-        payment_factor: 150,
-        payment_factor_percentage: 100,
-        penalty_factor: 0,
-    };
+    let cargo = CargoPaymentParams::of(CargoType::COAL).unwrap();
     let fast = delivery_revenue(40, 60, 45, cargo);
-    let slow = delivery_revenue(40, 60, 700, cargo);
+    let slow = delivery_revenue(40, 60, 7_000, cargo);
     assert!(fast > slow);
 }
 
@@ -28,11 +25,7 @@ fn delivery_pays_more_than_the_old_flat_rate_for_a_long_well_run_haul() {
     // The stub paid `amount * 10` regardless of distance or speed. A 40 unit
     // delivery over 60 tiles delivered promptly must now beat that, otherwise
     // long-haul routes are worse off than before.
-    let cargo = CargoPaymentParams {
-        payment_factor: 150,
-        payment_factor_percentage: 100,
-        penalty_factor: 0,
-    };
+    let cargo = CargoPaymentParams::of(CargoType::COAL).unwrap();
     assert!(delivery_revenue(40, 60, 45, cargo) > Money(400));
 }
 
@@ -143,13 +136,7 @@ fn simulator_pays_delivery_revenue_matching_the_pure_rule() {
     let transit_ticks = delivered_tick.0 - loaded_at_tick.0;
     assert_eq!(transit_ticks, distance, "sanity check: 1 tile per tick");
 
-    // CargoType(0) is seeded by `World::new` with every payment field at 0,
-    // which `delivery_revenue` resolves to the tuning defaults.
-    let cargo_params = CargoPaymentParams {
-        payment_factor: 0,
-        payment_factor_percentage: 0,
-        penalty_factor: 0,
-    };
+    let cargo_params = CargoPaymentParams::of(CargoType(0)).unwrap();
     let expected_revenue = delivery_revenue(delivered_amount, distance, transit_ticks, cargo_params);
 
     let balance_after = sim.world.companies[&company_id].money;
@@ -263,11 +250,7 @@ fn microkernel_logistics_driver_pays_delivery_revenue_matching_the_pure_rule() {
     let transit_ticks = delivered_tick.0 - loaded_at_tick.0;
     assert_eq!(transit_ticks, distance, "sanity check: 1 tile per tick");
 
-    let cargo_params = CargoPaymentParams {
-        payment_factor: 0,
-        payment_factor_percentage: 0,
-        penalty_factor: 0,
-    };
+    let cargo_params = CargoPaymentParams::of(CargoType(0)).unwrap();
     let expected_revenue = delivery_revenue(delivered_amount, distance, transit_ticks, cargo_params);
 
     let balance_after = kernel.world.companies[&company_id].money;
