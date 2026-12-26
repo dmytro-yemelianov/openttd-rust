@@ -411,3 +411,87 @@ fn replay_commits_staged_intents_after_direct_changes_like_the_kernel_does() {
     let hold = |w: &World| w.vehicles[&VehicleID(0)].cargo.iter().map(|(_, a)| a.0).sum::<u32>();
     assert!(live.iter().any(|w| hold(w) == 51));
 }
+
+/// Tick `ticks` times, letting each tick's disk work finish.
+fn tick_and_flush(kernel: &mut Microkernel, ticks: u32) {
+    for _ in 0..ticks {
+        kernel.tick().unwrap();
+        persistence(kernel).flush_sync();
+    }
+}
+
+/// Traffic saved every 10 ticks, run past the snapshots of ticks 10..=50.
+fn kernel_saving_every_10_ticks(dir: &Path) -> Microkernel {
+    let mut kernel = Microkernel::new(MapSize::new(16, 16));
+    kernel.world = world_with_traffic();
+    kernel.register_driver(WaterPathSolver::new());
+    kernel.register_driver(MovementDriver::new());
+    kernel.register_driver(LogisticsDriver::new());
+    kernel.register_driver(
+        AsyncPersistenceDriver::new(dir.join("save.json"))
+            .with_journal(dir.join("wal"))
+            .with_snapshot_interval(10),
+    );
+    tick_and_flush(&mut kernel, 55);
+    kernel
+}
+
+fn journaled_ticks(dir: &Path) -> Vec<u32> {
+    read(&dir.join("wal")).iter().map(|r| r.tick).collect()
+}
+
+#[test]
+fn the_journal_keeps_only_what_the_last_two_snapshots_need() {
+    let dir = tempfile::tempdir().unwrap();
+    let kernel = kernel_saving_every_10_ticks(dir.path());
+    let save = dir.path().join("save.json");
+
+    // The snapshot of tick 40 holds the state at tick 41.
+    assert_eq!(journaled_ticks(dir.path()), (41..55).collect::<Vec<_>>());
+    let records = read(&dir.path().join("wal"));
+    let latest = load_snapshot_envelope(&save).unwrap().world;
+    assert_eq!(latest.tick.0, 51);
+    assert_same_world(&replay_journal(latest, &records), &kernel.world, 55);
+
+    // A damaged snapshot falls back to the one before it.
+    std::fs::write(&save, "damaged").unwrap();
+    let previous = load_snapshot_envelope(&save).unwrap().world;
+    assert_eq!(previous.tick.0, 41);
+    assert_same_world(&replay_journal(previous, &records), &kernel.world, 55);
+}
+
+#[test]
+fn a_copy_saved_elsewhere_does_not_trim_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut kernel = kernel_saving_every_10_ticks(dir.path());
+    for name in ["copy1.json", "copy2.json"] {
+        let copy = dir.path().join(name);
+        persistence(&mut kernel).request_snapshot(copy.clone());
+        tick_and_flush(&mut kernel, 1);
+        assert!(copy.exists());
+    }
+    assert_eq!(journaled_ticks(dir.path()), (41..57).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_failed_snapshot_does_not_trim_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut kernel = kernel_saving_every_10_ticks(dir.path());
+    // Key and entity disagree, so validation refuses the next snapshots.
+    let company = Company::new(CompanyID(5), "Broken".into(), Money(1), 0);
+    kernel.world.companies.insert(CompanyID(9), company);
+    tick_and_flush(&mut kernel, 20);
+    assert!(persistence(&mut kernel).last_error().is_some());
+    assert_eq!(journaled_ticks(dir.path()), (41..75).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_trimmed_journal_can_be_reopened_and_extended() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(kernel_saving_every_10_ticks(dir.path()));
+    append(&dir.path().join("wal"), 55..57);
+    assert_eq!(journaled_ticks(dir.path()), (41..57).collect::<Vec<_>>());
+    let sequences: Vec<u64> =
+        read(&dir.path().join("wal")).iter().map(|r| r.sequence_number).collect();
+    assert!(sequences.windows(2).all(|w| w[1] == w[0] + 1), "{sequences:?}");
+}

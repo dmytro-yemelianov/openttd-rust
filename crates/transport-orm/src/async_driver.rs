@@ -18,6 +18,8 @@ pub enum WorkerCommand {
     WriteSnapshot {
         envelope: Box<SnapshotEnvelope>,
         target_path: PathBuf,
+        /// Recovery starts from this snapshot, so the journal may be trimmed
+        trim_journal: bool,
         in_flight_flag: Arc<AtomicBool>,
     },
     AppendJournal {
@@ -46,16 +48,31 @@ impl AsyncPersistenceWorker {
                         Some(format!("{what}: {error}"));
                 };
                 let mut journal_writer: Option<(PathBuf, JournalWriter)> = None;
+                let mut previous_snapshot_tick: Option<u32> = None;
 
                 while let Ok(cmd) = rx.recv() {
                     match cmd {
                         WorkerCommand::WriteSnapshot {
                             envelope,
                             target_path,
+                            trim_journal,
                             in_flight_flag,
                         } => {
                             if let Err(e) = save_snapshot_envelope(&envelope, &target_path) {
                                 report("snapshot not saved", &e);
+                            } else if trim_journal {
+                                // The snapshot before this one is now the
+                                // `.bak` that loading falls back to: keep
+                                // what recovering from it would need.
+                                let keep_from = previous_snapshot_tick;
+                                previous_snapshot_tick = Some(envelope.world.tick.0);
+                                if let (Some(tick), Some((_, writer))) =
+                                    (keep_from, &mut journal_writer)
+                                {
+                                    if let Err(e) = writer.discard_before(tick) {
+                                        report("journal not trimmed", &e);
+                                    }
+                                }
                             }
                             in_flight_flag.store(false, Ordering::SeqCst);
                         }
@@ -132,6 +149,9 @@ impl AsyncPersistenceDriver {
     }
 
     /// Enable append-only Write-Ahead Logging (WAL) to the specified path.
+    ///
+    /// Saving to the default snapshot path drops records that neither that
+    /// snapshot nor its `.bak` needs. Without snapshots the log only grows.
     pub fn with_journal(mut self, journal_path: PathBuf) -> Self {
         self.journal_path = Some(journal_path);
         self
@@ -231,6 +251,7 @@ impl SubsystemDriver for AsyncPersistenceDriver {
                 envelope.world.advance_tick();
                 let _ = self.command_tx.send(WorkerCommand::WriteSnapshot {
                     envelope,
+                    trim_journal: target_path == self.snapshot_path,
                     target_path,
                     in_flight_flag: Arc::clone(&self.snapshot_in_flight),
                 });
