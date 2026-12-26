@@ -3008,7 +3008,7 @@ fn purchase_aircraft_charges_the_hand_computed_cost_via_microkernel() {
         company_id,
         Command::CreateCompany {
             name: "Airline Co".into(),
-            money: Money(50_000),
+            money: Money(60_000),
             color: 0x00FF00,
         },
         CapabilityToken::System,
@@ -3028,7 +3028,7 @@ fn purchase_aircraft_charges_the_hand_computed_cost_via_microkernel() {
     );
     kernel.tick().unwrap();
     // COST_AIRPORT_SMALL = 15_000.
-    assert_eq!(kernel.world.companies[&company_id].money, Money(35_000));
+    assert_eq!(kernel.world.companies[&company_id].money, Money(45_000));
     let airport_id = *kernel
         .world
         .airports
@@ -3054,11 +3054,11 @@ fn purchase_aircraft_charges_the_hand_computed_cost_via_microkernel() {
         "the aircraft must actually have been purchased"
     );
     assert_eq!(kernel.world.aircraft.len(), 1);
-    // AircraftType::SmallPropeller.base_cost() == Money(22_000).
+    // AircraftDef::default_propeller costs Money(38_281).
     assert_eq!(
         kernel.world.companies[&company_id].money,
-        Money(13_000),
-        "PurchaseAircraft must charge exactly the aircraft type's base cost (22000) via the microkernel path"
+        Money(6_719),
+        "PurchaseAircraft must charge exactly the aircraft's price (38281) via the microkernel path"
     );
 }
 
@@ -3126,7 +3126,7 @@ fn purchase_aircraft_rejected_when_broke_and_changes_nothing_via_microkernel() {
 
 #[test]
 fn purchase_aircraft_charges_the_same_amount_via_simulator_and_microkernel() {
-    let starting_money = Money(50_000);
+    let starting_money = Money(60_000);
 
     let mut sim = Simulator::new(MapSize::new(20, 20));
     let sim_company = CompanyID(1);
@@ -3217,7 +3217,7 @@ fn purchase_aircraft_charges_the_same_amount_via_simulator_and_microkernel() {
         sim_cost, api_cost,
         "Simulator and the microkernel driver must charge the same aircraft purchase cost"
     );
-    assert_eq!(sim_cost, Money(22_000));
+    assert_eq!(sim_cost, Money(38_281));
 }
 
 // ---------------------------------------------------------------------------

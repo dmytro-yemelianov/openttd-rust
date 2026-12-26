@@ -272,3 +272,39 @@ fn selling_an_aircraft_releases_its_gate_reservation() {
     let third_vehicle_id = purchase_one(&mut sim);
     assert_ne!(third_vehicle_id, first_vehicle_id);
 }
+
+/// The price paid and the price that resale starts from must be the same one.
+#[test]
+fn an_aircraft_never_sells_for_more_than_it_cost() {
+    use transport_sim::CommandSuccess;
+    use transport_types::aviation::{AircraftType, AirportType};
+    use transport_types::TileIndex;
+
+    let aircraft = [
+        (AircraftType::SmallPropeller, 38_281),
+        (AircraftType::PassengerJetliner, 49_218),
+        (AircraftType::Helicopter, 41_015),
+    ];
+    for (aircraft_type, price) in aircraft {
+        let mut sim = Simulator::new(MapSize::new(64, 64));
+        let company_id = CompanyID(1);
+        sim.world.companies.insert(company_id, Company::new(company_id, "Air".into(), Money(500_000), 0));
+        let built = sim.process_command(Command::BuildAirport {
+            company_id,
+            top_left: TileIndex::new(2, 2),
+            airport_type: AirportType::CityAirport,
+        });
+        let CommandResult::Success(CommandSuccess::AirportBuilt { airport_id, .. }) = built else {
+            panic!("no airport: {built:?}");
+        };
+        let before = sim.world.companies[&company_id].money;
+        let bought = sim.process_command(Command::PurchaseAircraft { company_id, airport_id, aircraft_type });
+        let CommandResult::Success(CommandSuccess::AircraftPurchased(vehicle_id)) = bought else {
+            panic!("no {aircraft_type:?}: {bought:?}");
+        };
+        let paid = before.0 - sim.world.companies[&company_id].money.0;
+        assert_eq!(paid, price, "{aircraft_type:?}");
+        sim.process_command(Command::SellVehicle { company_id, vehicle_id });
+        assert!(sim.world.companies[&company_id].money < before, "{aircraft_type:?} sold at a profit");
+    }
+}
