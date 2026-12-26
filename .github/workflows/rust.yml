@@ -23,6 +23,21 @@ jobs:
     - name: Cargo test
       run: cargo test --workspace --locked
 
+  porting-checks:
+    name: Porting Checks
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+    - name: Citations of OpenTTD and the parity report
+      run: python3 tools/port/cpp_index.py --check
+    - name: No test is weakened without a reason
+      run: python3 tools/port/check_test_weakening.py --base "$(git merge-base origin/main HEAD)"
+    - name: Tests of the porting tools
+      run: python3 -m unittest discover -s tools/port/tests
+
   lean-verification:
     name: Lean 4 Formal Verification
     runs-on: ubuntu-latest

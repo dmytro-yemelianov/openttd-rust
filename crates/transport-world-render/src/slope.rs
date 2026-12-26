@@ -37,11 +37,11 @@ impl Slope {
     pub const ENW: Self = Self(Self::NE.0 | Self::W.0);
     pub const SEN: Self = Self(Self::SE.0 | Self::N.0);
 
-    // Steep slopes (one corner raised by 2 height steps above lowest corner)
-    pub const N_STEEP: Self = Self(Self::STEEP.0 | Self::N.0);
-    pub const E_STEEP: Self = Self(Self::STEEP.0 | Self::E.0);
-    pub const S_STEEP: Self = Self(Self::STEEP.0 | Self::S.0);
-    pub const W_STEEP: Self = Self(Self::STEEP.0 | Self::W.0);
+    // Steep slopes: the named corner is 2 steps above the opposite one, and its two neighbours are 1 step up
+    pub const N_STEEP: Self = Self(Self::STEEP.0 | Self::ENW.0);
+    pub const E_STEEP: Self = Self(Self::STEEP.0 | Self::SEN.0);
+    pub const S_STEEP: Self = Self(Self::STEEP.0 | Self::EWS.0);
+    pub const W_STEEP: Self = Self(Self::STEEP.0 | Self::WNS.0);
 
     #[inline]
     pub const fn is_flat(self) -> bool {
@@ -64,13 +64,26 @@ impl Slope {
         (self.0 & mask) != 0
     }
 
+    /// The highest corner of a steep slope or of a slope with one raised corner; `None` for any other slope.
+    /// C++: slope_func.h GetHighestSlopeCorner
+    pub const fn highest_corner(self) -> Option<Corner> {
+        match self {
+            Self::W | Self::W_STEEP => Some(Corner::West),
+            Self::S | Self::S_STEEP => Some(Corner::South),
+            Self::E | Self::E_STEEP => Some(Corner::East),
+            Self::N | Self::N_STEEP => Some(Corner::North),
+            _ => None,
+        }
+    }
+
     /// Count how many corners are raised above the baseline.
     #[inline]
     pub const fn num_corners_raised(self) -> u32 {
         ((self.0 & 0x0F) as u32).count_ones()
     }
 
-    /// Return the sprite offset (0..18) for this slope matching OpenTTD `SlopeToSpriteOffset`.
+    /// Return the sprite offset (0..18) for this slope.
+    /// C++: slope_func.h SlopeToSpriteOffset
     #[inline]
     pub const fn sprite_offset(self) -> usize {
         let idx = (self.0 & 0x1F) as usize;
@@ -94,7 +107,7 @@ pub const SLOPE_SPRITE_Y_OFFSET: [i32; 19] = [
 ];
 
 /// Compute the tile's slope and baseline elevation from 4 corner heights.
-/// Matches OpenTTD `GetTileSlopeZ` / `GetTileSlopeGivenHeight` in `src/tile_map.cpp`.
+/// C++: tile_map.cpp GetTileSlopeGivenHeight
 ///
 /// Corner positions:
 /// - North: (x, y)
@@ -172,7 +185,7 @@ mod tests {
 
     #[test]
     fn test_steep_slope_detection() {
-        let (slope_steep, _) = get_tile_slope(7, 5, 5, 5);
+        let (slope_steep, _) = get_tile_slope(7, 6, 6, 5);
         assert_eq!(slope_steep, Slope::N_STEEP);
         assert!(slope_steep.is_steep());
     }

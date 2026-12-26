@@ -1,6 +1,6 @@
-use crate::slope::Slope;
+use crate::slope::{Corner, Slope};
 
-/// Foundation leveling type matching OpenTTD `Foundation` in `src/foundation_type.h`.
+/// Foundation leveling type matching OpenTTD `Foundation` in `src/slope_type.h`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
 pub enum Foundation {
     #[default]
@@ -13,27 +13,20 @@ pub enum Foundation {
     InclinedY,
 }
 
-/// Resulting slope and height adjustment after applying a foundation.
-/// Matches OpenTTD `ApplyFoundationToSlope` in `src/landscape.h`.
+/// Resulting slope and height adjustment (in height levels) after applying a foundation.
+/// C++: landscape.cpp ApplyFoundationToSlope
+///
+/// Combinations OpenTTD does not allow (a foundation on a flat tile, an inclined one on a slope without a single
+/// highest corner) leave the slope as it is.
 pub fn apply_foundation_to_slope(foundation: Foundation, slope: Slope) -> (Slope, i16) {
-    match foundation {
-        Foundation::None => (slope, 0),
-        Foundation::Leveled => {
-            if slope.is_flat() {
-                (Slope::FLAT, 0)
-            } else {
-                // Leveled foundation produces a completely flat top surface at the highest corner elevation
-                (Slope::FLAT, 1)
-            }
-        }
-        Foundation::InclinedX => {
-            // Converts steep or irregular slopes into a standard X-axis ramp
-            (Slope::EW, 0)
-        }
-        Foundation::InclinedY => {
-            // Converts steep or irregular slopes into a standard Y-axis ramp
-            (Slope::NS, 0)
-        }
+    let steep = i16::from(slope.is_steep());
+    match (foundation, slope.highest_corner()) {
+        (Foundation::Leveled, _) if !slope.is_flat() => (Slope::FLAT, 1 + steep),
+        (Foundation::InclinedX, Some(Corner::West | Corner::South)) => (Slope::SW, steep),
+        (Foundation::InclinedX, Some(_)) => (Slope::NE, steep),
+        (Foundation::InclinedY, Some(Corner::South | Corner::East)) => (Slope::SE, steep),
+        (Foundation::InclinedY, Some(_)) => (Slope::NW, steep),
+        _ => (slope, 0),
     }
 }
 

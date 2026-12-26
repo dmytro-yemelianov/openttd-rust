@@ -55,3 +55,7 @@ The inventory records the checkout's actual HEAD. The specifications' estimates 
 ## First implementation milestone
 
 Follow the four-week calibration plan in SPEC-001: build a C++ behavioral reference, freeze fixtures and compatibility scope, implement a small deterministic Rust slice, and revise the estimates using observed results. Individual people remain an explicit extension with separate invariants and replayable authorization inputs.
+
+## License
+
+GNU General Public License, version 2 only ([LICENSE](LICENSE)), the license of OpenTTD: rules and data are ported from its source. Revisions before this file was added were declared `MIT OR Apache-2.0` in `Cargo.toml`. The sprites come from OpenGFX, also GPL-2.0 ([notice](assets/LICENSE.OpenGFX)).

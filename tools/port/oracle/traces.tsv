@@ -1,0 +1,7 @@
+# trace	C++ file	C++ function
+random	core/random_func.cpp	Randomizer::Next
+apply_foundation	landscape.cpp	ApplyFoundationToSlope
+remap_coords	landscape.h	RemapCoords
+inverse_remap_coords	landscape.h	InverseRemapCoords
+partial_pixel_z	landscape.cpp	GetPartialPixelZ
+cargo_income	economy.cpp	GetTransportedGoodsIncome

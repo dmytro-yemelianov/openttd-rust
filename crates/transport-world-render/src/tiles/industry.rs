@@ -8,7 +8,7 @@ use transport_world::industry::IndustryTileInfo;
 use transport_world::map::Map;
 
 /// Contextual Industry Tile Dispatcher.
-/// Matches OpenTTD `DrawTile_Industry` in `src/industry_cmd.cpp`.
+/// C++: industry_cmd.cpp DrawTile_Industry
 ///
 /// If built on a slope, emits a leveling foundation sprite first,
 /// then raises the industrial facility structure to sit level at the elevated plane.

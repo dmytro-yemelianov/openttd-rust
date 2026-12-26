@@ -4,7 +4,7 @@ const ORDER_COMPARED: u32 = u32::MAX;
 const ORDER_RETURNED: u32 = u32::MAX - 1;
 
 /// 3D Isometric Topological Sprite Sorter.
-/// Replicates OpenTTD's `ViewportSortParentSprites` from `src/viewport.cpp`.
+/// C++: viewport.cpp ViewportSortParentSprites
 ///
 /// Unlike naive 2D Manhattan depth sorting, this algorithm models every sprite as a 3D
 /// axis-aligned bounding box and resolves occlusion conflicts using a topological DAG,

@@ -6,7 +6,7 @@ use transport_types::{AirportTileElement, AirportTileInfo, TileIndex};
 use transport_world::map::Map;
 
 /// Contextual Airport Tile Dispatcher.
-/// Matches OpenTTD `DrawTile_Airport` in `src/airport_cmd.cpp`.
+/// C++: station_cmd.cpp DrawTile_Station
 ///
 /// Emits tarmac foundations, runways, taxiways, gates, hangars, helipads,
 /// and terminal buildings with accurate 3D isometric bounding boxes.

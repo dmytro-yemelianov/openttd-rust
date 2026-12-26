@@ -31,7 +31,7 @@ impl Coord3D {
 }
 
 /// Map 3D world space coordinate (x, y, z) to 2D isometric screen coordinate.
-/// Matches OpenTTD `RemapCoords` in `src/landscape.h`.
+/// C++: landscape.h RemapCoords
 ///
 /// Under standard 1:1 zoom (tile width = 64, tile height = 32, tile extent = 16 units):
 /// - screen_x = (y - x) * 2
@@ -56,11 +56,12 @@ pub fn remap_coords_viewport(x: i32, y: i32, z: i32, zoom: f32, pan_x: f32, pan_
 }
 
 /// Map 2D screen coordinate to 3D world coordinate at ground level (z = 0).
-/// Matches OpenTTD `InverseRemapCoords` in `src/landscape.h`.
+/// C++: landscape.h InverseRemapCoords
 #[inline]
 pub fn inverse_remap_coords(screen_x: i32, screen_y: i32) -> (i32, i32) {
-    let x = (screen_y * 2 - screen_x) / 4;
-    let y = (screen_y * 2 + screen_x) / 4;
+    // Shifts, not divisions: OpenTTD rounds towards minus infinity.
+    let x = (screen_y * 2 - screen_x) >> 2;
+    let y = (screen_y * 2 + screen_x) >> 2;
     (x, y)
 }
 
