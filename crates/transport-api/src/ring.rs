@@ -13,6 +13,9 @@ pub enum ReadResult<T> {
     Empty,
 }
 
+/// An item with its sequence number: a slot whose number is not the one wanted holds another event.
+type Slot<T> = RwLock<Option<(u64, Arc<T>)>>;
+
 /// Thread-safe, bounded, zero-copy event ring buffer.
 ///
 /// Designed for low-latency simulation telemetry egress:
@@ -23,8 +26,7 @@ pub enum ReadResult<T> {
 pub struct EventRingBuffer<T> {
     capacity: usize,
     head: AtomicU64,
-    /// Each item with its sequence number: a slot whose number is not the one wanted holds another event.
-    slots: Vec<RwLock<Option<(u64, Arc<T>)>>>,
+    slots: Vec<Slot<T>>,
 }
 
 impl<T> EventRingBuffer<T> {
