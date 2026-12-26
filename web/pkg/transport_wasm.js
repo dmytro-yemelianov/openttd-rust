@@ -15,6 +15,41 @@ export class WasmEngine {
         wasm.__wbg_wasmengine_free(ptr, 0);
     }
     /**
+     * Look up airport ID at tile coordinates, or None (0 is a valid ID).
+     * @param {number} x
+     * @param {number} y
+     * @returns {number | undefined}
+     */
+    airport_at(x, y) {
+        const ret = wasm.wasmengine_airport_at(this.__wbg_ptr, x, y);
+        return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
+    }
+    /**
+     * Build a multi-tile airport facility (airport_type: 0=SmallAirfield, 1=CityAirport, 2=MetropolitanAirport, 3=Heliport).
+     * @param {number} top_left_x
+     * @param {number} top_left_y
+     * @param {number} airport_type_val
+     * @returns {boolean}
+     */
+    build_airport(top_left_x, top_left_y, airport_type_val) {
+        const ret = wasm.wasmengine_build_airport(this.__wbg_ptr, top_left_x, top_left_y, airport_type_val);
+        return ret !== 0;
+    }
+    /**
+     * Build an elevated bridge (mode: 0=Rail, 1=Road; bridge_type: 0=Wooden, 1=Steel, 2=Suspension, 3=Tubular).
+     * @param {number} start_x
+     * @param {number} start_y
+     * @param {number} end_x
+     * @param {number} end_y
+     * @param {number} mode
+     * @param {number} bridge_type
+     * @returns {boolean}
+     */
+    build_bridge(start_x, start_y, end_x, end_y, mode, bridge_type) {
+        const ret = wasm.wasmengine_build_bridge(this.__wbg_ptr, start_x, start_y, end_x, end_y, mode, bridge_type);
+        return ret !== 0;
+    }
+    /**
      * Build rail on a tile (0: X, 1: Y, 2: Upper, 3: Lower, 4: Left, 5: Right).
      * @param {number} x
      * @param {number} y
@@ -57,6 +92,19 @@ export class WasmEngine {
      */
     build_signal(x, y, signal_type, one_way) {
         const ret = wasm.wasmengine_build_signal(this.__wbg_ptr, x, y, signal_type, one_way);
+        return ret !== 0;
+    }
+    /**
+     * Build a subterranean tunnel (mode: 0=Rail, 1=Road; pass 0xFFFF for end coordinates to auto-scan).
+     * @param {number} start_x
+     * @param {number} start_y
+     * @param {number} end_x
+     * @param {number} end_y
+     * @param {number} mode
+     * @returns {boolean}
+     */
+    build_tunnel(start_x, start_y, end_x, end_y, mode) {
+        const ret = wasm.wasmengine_build_tunnel(this.__wbg_ptr, start_x, start_y, end_x, end_y, mode);
         return ret !== 0;
     }
     /**
@@ -135,6 +183,28 @@ export class WasmEngine {
     pixel_buffer_ptr() {
         const ret = wasm.wasmengine_pixel_buffer_ptr(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * Purchase an aircraft for an airport (aircraft_type: 0=SmallPropeller, 1=PassengerJetliner, 2=Helicopter).
+     * Returns the vehicle ID (0 is a valid one), or None on failure.
+     * @param {number} airport_id
+     * @param {number} aircraft_type_val
+     * @returns {number | undefined}
+     */
+    purchase_aircraft(airport_id, aircraft_type_val) {
+        const ret = wasm.wasmengine_purchase_aircraft(this.__wbg_ptr, airport_id, aircraft_type_val);
+        return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
+    }
+    /**
+     * Purchase an aircraft for an airport at the given tile coordinates.
+     * @param {number} x
+     * @param {number} y
+     * @param {number} aircraft_type_val
+     * @returns {number | undefined}
+     */
+    purchase_aircraft_at(x, y, aircraft_type_val) {
+        const ret = wasm.wasmengine_purchase_aircraft_at(this.__wbg_ptr, x, y, aircraft_type_val);
+        return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
     }
     /**
      * Render frame with sub-tick interpolation alpha and return pointer to RGBA byte array.

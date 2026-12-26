@@ -378,8 +378,8 @@ impl WasmGameSession {
 
     /// Purchase an aircraft for an airport.
     /// aircraft_type: 0=SmallPropeller, 1=PassengerJetliner, 2=Helicopter
-    /// Returns vehicle_id on success, or 0 on failure.
-    pub fn purchase_aircraft(&mut self, airport_id: u32, aircraft_type_val: u8) -> u32 {
+    /// Returns the vehicle ID (0 is a valid one), or None on failure.
+    pub fn purchase_aircraft(&mut self, airport_id: u32, aircraft_type_val: u8) -> Option<u32> {
         let company_id = self.sim.world.current_company_id;
         let aircraft_type = transport_types::AircraftType::from_u8(aircraft_type_val);
         let cmd = Command::PurchaseAircraft {
@@ -388,27 +388,23 @@ impl WasmGameSession {
             aircraft_type,
         };
         match self.sim.process_command(cmd) {
-            CommandResult::Success(transport_sim::CommandSuccess::AircraftPurchased(vid)) => vid.0,
-            _ => 0,
+            CommandResult::Success(transport_sim::CommandSuccess::AircraftPurchased(vid)) => Some(vid.0),
+            _ => None,
         }
     }
 
-    /// Look up airport ID at tile coordinates, or 0 if none.
-    pub fn airport_at(&self, x: u16, y: u16) -> u32 {
+    /// Look up airport ID at tile coordinates, or None (0 is a valid ID).
+    pub fn airport_at(&self, x: u16, y: u16) -> Option<u32> {
         self.sim
             .world
             .tile_to_airport
             .get(&TileIndex::new(x, y))
             .map(|id| id.0)
-            .unwrap_or(0)
     }
 
     /// Purchase an aircraft for an airport at the given tile coordinates.
-    pub fn purchase_aircraft_at(&mut self, x: u16, y: u16, aircraft_type_val: u8) -> u32 {
-        let airport_id = self.airport_at(x, y);
-        if airport_id == 0 {
-            return 0;
-        }
+    pub fn purchase_aircraft_at(&mut self, x: u16, y: u16, aircraft_type_val: u8) -> Option<u32> {
+        let airport_id = self.airport_at(x, y)?;
         self.purchase_aircraft(airport_id, aircraft_type_val)
     }
 
@@ -612,18 +608,18 @@ impl WasmEngine {
     }
 
     /// Purchase an aircraft for an airport (aircraft_type: 0=SmallPropeller, 1=PassengerJetliner, 2=Helicopter).
-    /// Returns vehicle_id on success, or 0 on failure.
-    pub fn purchase_aircraft(&mut self, airport_id: u32, aircraft_type_val: u8) -> u32 {
+    /// Returns the vehicle ID (0 is a valid one), or None on failure.
+    pub fn purchase_aircraft(&mut self, airport_id: u32, aircraft_type_val: u8) -> Option<u32> {
         self.session.purchase_aircraft(airport_id, aircraft_type_val)
     }
 
-    /// Look up airport ID at tile coordinates, or 0 if none.
-    pub fn airport_at(&self, x: u16, y: u16) -> u32 {
+    /// Look up airport ID at tile coordinates, or None (0 is a valid ID).
+    pub fn airport_at(&self, x: u16, y: u16) -> Option<u32> {
         self.session.airport_at(x, y)
     }
 
     /// Purchase an aircraft for an airport at the given tile coordinates.
-    pub fn purchase_aircraft_at(&mut self, x: u16, y: u16, aircraft_type_val: u8) -> u32 {
+    pub fn purchase_aircraft_at(&mut self, x: u16, y: u16, aircraft_type_val: u8) -> Option<u32> {
         self.session.purchase_aircraft_at(x, y, aircraft_type_val)
     }
 }

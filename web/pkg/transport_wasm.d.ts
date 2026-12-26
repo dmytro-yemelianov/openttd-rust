@@ -8,6 +8,18 @@ export class WasmEngine {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Look up airport ID at tile coordinates, or None (0 is a valid ID).
+     */
+    airport_at(x: number, y: number): number | undefined;
+    /**
+     * Build a multi-tile airport facility (airport_type: 0=SmallAirfield, 1=CityAirport, 2=MetropolitanAirport, 3=Heliport).
+     */
+    build_airport(top_left_x: number, top_left_y: number, airport_type_val: number): boolean;
+    /**
+     * Build an elevated bridge (mode: 0=Rail, 1=Road; bridge_type: 0=Wooden, 1=Steel, 2=Suspension, 3=Tubular).
+     */
+    build_bridge(start_x: number, start_y: number, end_x: number, end_y: number, mode: number, bridge_type: number): boolean;
+    /**
      * Build rail on a tile (0: X, 1: Y, 2: Upper, 3: Lower, 4: Left, 5: Right).
      */
     build_rail(x: number, y: number, track_dir: number): boolean;
@@ -23,6 +35,10 @@ export class WasmEngine {
      * Build a signal on a rail tile (3: PathSignal).
      */
     build_signal(x: number, y: number, signal_type: number, one_way: boolean): boolean;
+    /**
+     * Build a subterranean tunnel (mode: 0=Rail, 1=Road; pass 0xFFFF for end coordinates to auto-scan).
+     */
+    build_tunnel(start_x: number, start_y: number, end_x: number, end_y: number, mode: number): boolean;
     /**
      * Total count of active industries.
      */
@@ -55,6 +71,15 @@ export class WasmEngine {
      * Pointer to zero-copy linear memory RGBA byte buffer.
      */
     pixel_buffer_ptr(): number;
+    /**
+     * Purchase an aircraft for an airport (aircraft_type: 0=SmallPropeller, 1=PassengerJetliner, 2=Helicopter).
+     * Returns the vehicle ID (0 is a valid one), or None on failure.
+     */
+    purchase_aircraft(airport_id: number, aircraft_type_val: number): number | undefined;
+    /**
+     * Purchase an aircraft for an airport at the given tile coordinates.
+     */
+    purchase_aircraft_at(x: number, y: number, aircraft_type_val: number): number | undefined;
     /**
      * Render frame with sub-tick interpolation alpha and return pointer to RGBA byte array.
      */
@@ -129,6 +154,12 @@ export interface InitOutput {
     readonly wasmengine_spawn_truck: (a: number, b: number, c: number) => number;
     readonly wasmengine_get_industry_count: (a: number) => number;
     readonly wasmengine_get_industry_info_json: (a: number, b: number) => [number, number];
+    readonly wasmengine_build_bridge: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
+    readonly wasmengine_build_tunnel: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly wasmengine_build_airport: (a: number, b: number, c: number, d: number) => number;
+    readonly wasmengine_purchase_aircraft: (a: number, b: number, c: number) => number;
+    readonly wasmengine_airport_at: (a: number, b: number, c: number) => number;
+    readonly wasmengine_purchase_aircraft_at: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

@@ -282,13 +282,13 @@ async function main() {
       success = engine.build_airport(tileX, tileY, 3);
     } else if (activeTool === "propeller") {
       const vid = engine.purchase_aircraft_at(tileX, tileY, 0);
-      success = vid > 0;
+      success = vid !== undefined;
     } else if (activeTool === "jetliner") {
       const vid = engine.purchase_aircraft_at(tileX, tileY, 1);
-      success = vid > 0;
+      success = vid !== undefined;
     } else if (activeTool === "helicopter") {
       const vid = engine.purchase_aircraft_at(tileX, tileY, 2);
-      success = vid > 0;
+      success = vid !== undefined;
     }
 
     if (success) {
