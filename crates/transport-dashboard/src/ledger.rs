@@ -116,15 +116,14 @@ impl CompanyLedger {
 
         self.current_tick = FinancialPeriod::new(next_tick);
 
-        // Standard simulation: 74 ticks = 1 day, ~2200 ticks = 1 month (or 1000 ticks per month in fast mode)
-        // Check monthly roll (e.g. every 1000 ticks)
-        if next_tick > 0 && next_tick % 1000 == 0 {
+        // The month in which the simulation charges running costs
+        if next_tick > 0 && next_tick % transport_sim::TICKS_PER_MONTH == 0 {
             self.monthly_history.push(self.current_month_acc);
             self.current_month_acc = FinancialPeriod::new(next_tick);
         }
 
-        // Check yearly roll (every 12000 ticks)
-        if next_tick > 0 && next_tick % 12000 == 0 {
+        // Twelve of those months
+        if next_tick > 0 && next_tick % (12 * transport_sim::TICKS_PER_MONTH) == 0 {
             self.yearly_history.push(self.current_year_acc);
             self.current_year_acc = FinancialPeriod::new(next_tick);
         }

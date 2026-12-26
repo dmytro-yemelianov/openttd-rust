@@ -16,10 +16,10 @@ fn test_train_engine_specifications() {
 
 #[test]
 fn test_mass_and_cargo_weight_calculations() {
-    let engine = TrainEngineDef::default_diesel(); // 120 tonnes
+    let engine = TrainEngineDef::default_diesel(); // 140 tonnes
     let mut consist = TrainConsist::new(VehicleID(1), engine, TileIndex::new(5, 5), Track::X);
 
-    assert_eq!(consist.total_mass_tonnes(), 120);
+    assert_eq!(consist.total_mass_tonnes(), 140);
 
     // Attach 4 empty coal hoppers (18 tonnes each)
     for _ in 0..4 {
@@ -29,23 +29,23 @@ fn test_mass_and_cargo_weight_calculations() {
             Track::X,
         ));
     }
-    assert_eq!(consist.total_mass_tonnes(), 120 + 4 * 18); // 192 tonnes
+    assert_eq!(consist.total_mass_tonnes(), 140 + 4 * 18); // 212 tonnes
 
     // Load 30 tonnes of coal into each hopper
     for wagon in &mut consist.wagons {
         wagon.cargo.push((CargoType(1), CargoAmount(30)));
     }
-    assert_eq!(consist.total_mass_tonnes(), 120 + 4 * 18 + 4 * 30); // 312 tonnes
+    assert_eq!(consist.total_mass_tonnes(), 140 + 4 * 18 + 4 * 30); // 332 tonnes
 }
 
 #[test]
 fn test_tractive_effort_and_acceleration_physics() {
     let engine = TrainEngineDef::default_diesel();
 
-    // Consist A: Light locomotive alone (120 tonnes)
+    // Consist A: Light locomotive alone (140 tonnes)
     let consist_a = TrainConsist::new(VehicleID(1), engine.clone(), TileIndex::new(1, 1), Track::X);
 
-    // Consist B: Heavy freight train with 10 loaded coal hoppers (120 + 10 * 48 = 600 tonnes)
+    // Consist B: Heavy freight train with 10 loaded coal hoppers (140 + 10 * 48 = 620 tonnes)
     let mut consist_b = TrainConsist::new(VehicleID(2), engine, TileIndex::new(1, 1), Track::X);
     for _ in 0..10 {
         let mut w = TrainWagon::new(TrainWagonDef::coal_hopper(), TileIndex::new(1, 1), Track::X);
@@ -57,7 +57,7 @@ fn test_tractive_effort_and_acceleration_physics() {
     let accel_b = consist_b.compute_acceleration_kmh_s(0);
 
     // Light train accelerates significantly faster than heavy train
-    assert!(accel_a > accel_b * 3.0, "Light train must accelerate >3x faster than heavy 600t train");
+    assert!(accel_a > accel_b * 3.0, "Light train must accelerate >3x faster than heavy 620t train");
 }
 
 #[test]

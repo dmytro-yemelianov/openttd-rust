@@ -13,10 +13,10 @@ fn print_help() {
     println!();
     println!("Options:");
     println!("  --ticks <N>      Run simulation headlessly for N ticks and display report");
-    println!("  --demo           Run live simulation demo (30 ticks with animated screen refresh)");
-    println!("  --demo-rail      Run live PBS railway demo (30 ticks with animated ASCII/ANSI train tracking)");
-    println!("  --demo-road      Run live road transit demo (30 ticks with animated ASCII/ANSI bus & truck tracking)");
-    println!("  --demo-aviation  Run live regional aviation demo (30 ticks with animated airport & aircraft flight)");
+    println!("  --demo           Run live simulation demo (360 ticks with animated screen refresh)");
+    println!("  --demo-rail      Run live PBS railway demo (360 ticks with animated ASCII/ANSI train tracking)");
+    println!("  --demo-road      Run live road transit demo (360 ticks with animated ASCII/ANSI bus & truck tracking)");
+    println!("  --demo-aviation  Run live regional aviation demo (360 ticks with animated airport & aircraft flight)");
     println!("  --json           Run for 100 ticks and export state as JSON");
     println!("  --prometheus     Run for 100 ticks and export metrics in Prometheus format");
     println!("  --snapshot <P>   Render full isometric graphical viewport to PNG file at path P");
@@ -187,9 +187,10 @@ fn main() {
     if is_demo || is_demo_rail || is_demo_road || is_demo_aviation || is_demo_scenic {
         println!("\x1b[2J\x1b[H"); // Clear screen
         println!("Starting openttd-rust Live Simulation Demo...");
-        let count = if ticks != 100 { ticks } else { 30 };
-        for _ in 0..count {
-            app.step_tick();
+        // 12 ticks a frame: a bus needs about 37 ticks to cross a tile.
+        let count = if ticks != 100 { ticks } else { 360 };
+        for frame in 0..count.div_ceil(12) {
+            app.run_ticks(12.min(count - frame * 12));
             print!("\x1b[H"); // Move cursor to home
             println!("{}", app.render_screen());
             sleep(Duration::from_millis(50));

@@ -7,6 +7,7 @@
 
 pub mod cargo;
 mod commands;
+mod driving;
 pub mod drivers;
 pub mod kernel;
 pub mod oracle;
@@ -34,7 +35,7 @@ use transport_world::map::{Map, MapSize};
 use transport_world::{definitions::*, entities::*, industry::*, road::*, town::*};
 
 /// Simulation tick duration of a standard economic accounting month
-pub const TICKS_PER_MONTH: u32 = 100;
+pub const TICKS_PER_MONTH: u32 = transport_economy::tuning::TICKS_PER_PERIOD;
 
 /// Most cargo units any vehicle carries, whichever path loads it
 pub const VEHICLE_CARGO_CAPACITY: u32 = 50;
@@ -264,14 +265,14 @@ impl World {
             EngineID(1),
             Engine::new(
                 EngineID(1),
-                "Coastal Cargo Vessel".to_string(),
+                "Yate Cargo Ship".to_string(),
                 transport_types::enum_::VehicleKind::Ship,
                 200,
                 100,
                 50,
-                transport_types::unit::Speed(10.0),
-                Money(5000), // cost
-                Money(20),   // running cost
+                transport_types::unit::Speed(24.0),
+                Money(32_500),
+                Money(3_281), // per year
                 vec![
                     transport_types::enum_::CargoClass::Bulk,
                     transport_types::enum_::CargoClass::Passenger,
@@ -286,12 +287,12 @@ impl World {
                 EngineID(101),
                 "MPS Regal Bus".to_string(),
                 transport_types::enum_::VehicleKind::RoadVehicle,
-                180,
-                35,
-                12,
-                transport_types::unit::Speed(70.0),
-                Money(4500),
-                Money(80),
+                90,
+                29,
+                10,
+                transport_types::unit::Speed(56.0),
+                Money(6_562),
+                Money(568),
                 vec![transport_types::enum_::CargoClass::Passenger],
                 1950,
                 None,
@@ -301,14 +302,14 @@ impl World {
             EngineID(102),
             Engine::new(
                 EngineID(102),
-                "Thornycroft Coal Truck".to_string(),
+                "Balogh Coal Truck".to_string(),
                 transport_types::enum_::VehicleKind::RoadVehicle,
-                240,
-                25,
-                14,
-                transport_types::unit::Speed(65.0),
-                Money(5000),
-                Money(95),
+                120,
+                26,
+                9,
+                transport_types::unit::Speed(48.0),
+                Money(5_906),
+                Money(562),
                 vec![transport_types::enum_::CargoClass::Bulk],
                 1950,
                 None,
@@ -318,14 +319,14 @@ impl World {
             EngineID(103),
             Engine::new(
                 EngineID(103),
-                "Leyland Box Truck".to_string(),
+                "Balogh Goods Truck".to_string(),
                 transport_types::enum_::VehicleKind::RoadVehicle,
-                250,
-                20,
-                13,
-                transport_types::unit::Speed(75.0),
-                Money(5200),
-                Money(90),
+                120,
+                26,
+                9,
+                transport_types::unit::Speed(48.0),
+                Money(5_851),
+                Money(562),
                 vec![transport_types::enum_::CargoClass::Bulk],
                 1955,
                 None,
@@ -1411,13 +1412,16 @@ impl Simulator {
             }
         };
 
-        match &orders[current_idx] {
+        // Copied, so that the world can be changed below.
+        let orders_len = orders.len();
+        let order = orders[current_idx].clone();
+        match &order {
             OrderType::WaitTime(ticks) => {
                 match vehicle.state {
                     VehicleState::Waiting(rem) => {
                         if rem <= 1 {
                             // Waiting completed -> advance to next order (with wrap-around)
-                            let next_idx = (current_idx + 1) % orders.len();
+                            let next_idx = (current_idx + 1) % orders_len;
                             vehicle.current_order = Some(OrderIndex(next_idx as u16));
                             vehicle.state = VehicleState::Idle;
                         } else {
@@ -1427,7 +1431,7 @@ impl Simulator {
                     _ => {
                         if *ticks <= 1 {
                             // Completed immediately on this tick
-                            let next_idx = (current_idx + 1) % orders.len();
+                            let next_idx = (current_idx + 1) % orders_len;
                             vehicle.current_order = Some(OrderIndex(next_idx as u16));
                             vehicle.state = VehicleState::Idle;
                         } else {
@@ -1445,7 +1449,7 @@ impl Simulator {
                     ),
                     None => {
                         // Destination station deleted/invalid: gracefully advance order to avoid permanent vehicle freeze
-                        let next_idx = (current_idx + 1) % orders.len();
+                        let next_idx = (current_idx + 1) % orders_len;
                         vehicle.current_order = Some(OrderIndex(next_idx as u16));
                         vehicle.state = VehicleState::Idle;
                         return;
@@ -1453,11 +1457,17 @@ impl Simulator {
                 };
 
                 if is_at_station {
-                    let next_idx = (current_idx + 1) % orders.len();
+                    let next_idx = (current_idx + 1) % orders_len;
                     vehicle.current_order = Some(OrderIndex(next_idx as u16));
                     vehicle.state = VehicleState::Loading;
                 } else if let Some(target) = target_tile {
                     vehicle.state = VehicleState::Traveling;
+                    if !self.world.drive_vehicle(vehicle_id) {
+                        return;
+                    }
+                    let Some(vehicle) = self.world.vehicles.get_mut(&vehicle_id) else {
+                        return;
+                    };
                     let prev_pos = vehicle.position;
                     let next_pos = step_vehicle_towards(vehicle.kind, vehicle.position, target, &self.world.map);
                     vehicle.position = next_pos;
@@ -1472,11 +1482,6 @@ impl Simulator {
                             p_pos = temp_pos;
                             p_track = temp_track;
                         }
-                    }
-                    if let Some(consist) = self.world.road_vehicles.get_mut(&vehicle_id) {
-                        let cargo_amount: u32 = vehicle.cargo.iter().map(|(_, a)| a.0).sum();
-                        consist.target_speed_kmh = consist.def.max_speed_kmh;
-                        consist.step_speed(cargo_amount, 0.033, 0);
                     }
                     let arrived = self
                         .world
@@ -1485,28 +1490,28 @@ impl Simulator {
                         .map(|s| s.tiles.contains(&vehicle.position))
                         .unwrap_or(false);
                     if arrived {
-                        let next_idx = (current_idx + 1) % orders.len();
+                        let next_idx = (current_idx + 1) % orders_len;
                         vehicle.current_order = Some(OrderIndex(next_idx as u16));
                         vehicle.state = VehicleState::Loading;
-                        if let Some(consist) = self.world.road_vehicles.get_mut(&vehicle_id) {
-                            consist.target_speed_kmh = 0;
-                            consist.speed_kmh = 0;
-                        }
+                        self.world.stop_vehicle(vehicle_id);
                     }
                 }
             }
             OrderType::GoToTile { x, y } => {
                 let target = TileIndex::new(*x as u16, *y as u16);
                 if vehicle.position == target {
-                    let next_idx = (current_idx + 1) % orders.len();
+                    let next_idx = (current_idx + 1) % orders_len;
                     vehicle.current_order = Some(OrderIndex(next_idx as u16));
                     vehicle.state = VehicleState::Idle;
-                    if let Some(consist) = self.world.road_vehicles.get_mut(&vehicle_id) {
-                        consist.target_speed_kmh = 0;
-                        consist.speed_kmh = 0;
-                    }
+                    self.world.stop_vehicle(vehicle_id);
                 } else {
                     vehicle.state = VehicleState::Traveling;
+                    if !self.world.drive_vehicle(vehicle_id) {
+                        return;
+                    }
+                    let Some(vehicle) = self.world.vehicles.get_mut(&vehicle_id) else {
+                        return;
+                    };
                     let prev_pos = vehicle.position;
                     let next_pos = step_vehicle_towards(vehicle.kind, vehicle.position, target, &self.world.map);
                     vehicle.position = next_pos;
@@ -1522,19 +1527,11 @@ impl Simulator {
                             p_track = temp_track;
                         }
                     }
-                    if let Some(consist) = self.world.road_vehicles.get_mut(&vehicle_id) {
-                        let cargo_amount: u32 = vehicle.cargo.iter().map(|(_, a)| a.0).sum();
-                        consist.target_speed_kmh = consist.def.max_speed_kmh;
-                        consist.step_speed(cargo_amount, 0.033, 0);
-                    }
                     if vehicle.position == target {
-                        let next_idx = (current_idx + 1) % orders.len();
+                        let next_idx = (current_idx + 1) % orders_len;
                         vehicle.current_order = Some(OrderIndex(next_idx as u16));
                         vehicle.state = VehicleState::Idle;
-                        if let Some(consist) = self.world.road_vehicles.get_mut(&vehicle_id) {
-                            consist.target_speed_kmh = 0;
-                            consist.speed_kmh = 0;
-                        }
+                        self.world.stop_vehicle(vehicle_id);
                     }
                 }
             }
@@ -2193,7 +2190,7 @@ mod tests {
         // 1. Create company with $20,000
         let comp_res = sim.process_command(Command::CreateCompany {
             name: "Harbor Express".to_string(),
-            money: Money(20000),
+            money: Money(50000),
             color: 0x0000FF,
         });
         let company_id = match comp_res {
@@ -2295,7 +2292,7 @@ mod tests {
             _ => panic!("Expected ship purchased"),
         };
         let balance_after_ship = sim.world.companies.get(&company_id).unwrap().money;
-        assert_eq!(balance_before_ship.0 - balance_after_ship.0, 5000);
+        assert_eq!(balance_before_ship.0 - balance_after_ship.0, 32_500);
 
         // 6. First tick at Dock A: vehicle should transition to Loading and load the 30 units of grain
         sim.tick();
@@ -2316,7 +2313,7 @@ mod tests {
         assert_eq!(dock_a_waiting, 0);
 
         // Advance simulation until ship arrives at Dock B
-        for _ in 0..10 {
+        for _ in 0..500 {
             sim.tick();
             if sim.world.vehicles.get(&vehicle_id).unwrap().position == TileIndex::new(6, 2) {
                 break;
@@ -2346,13 +2343,12 @@ mod tests {
 
         // Company must receive real distance/time-based delivery revenue,
         // not the old flat `30 * 10 = $300` stub. The ship covered the 4
-        // tiles between Dock A (2,2) and Dock B (6,2) in 4 ticks (loaded on
-        // tick 0, delivered on tick 4; 1 tile per tick in this model), so
-        // both distance and transit time are 4.
+        // tiles between Dock A (2,2) and Dock B (6,2) in about 370 ticks: 2
+        // transit periods, and coal loses nothing in the first 7.
         let expected_revenue = transport_economy::delivery_revenue(
             30,
             4,
-            4,
+            370,
             transport_economy::CargoPaymentParams::of(CargoType(1)).unwrap(),
         );
         let final_balance = sim.world.companies.get(&company_id).unwrap().money;

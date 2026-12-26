@@ -7,40 +7,11 @@
 pub const CARGO_AGING_TICKS: u32 = 185;
 
 /// Ticks in one economy period. Mirrors `transport_sim::TICKS_PER_MONTH`.
-/// P2 replaces this with a real calendar.
-pub const TICKS_PER_PERIOD: u32 = 100;
+/// A month of 30 days of 74 ticks (`Ticks::DAY_TICKS`); P2 replaces this with a real calendar.
+pub const TICKS_PER_PERIOD: u32 = 30 * 74;
 
-/// Per-mode running cost multiplier, in permille of the engine's declared
-/// running cost per period. Aircraft are expensive to keep flying; ships are
-/// cheap to keep afloat.
-///
-/// Retuned down from the initially-suggested 1_000/700/900/1_800: a Task 3
-/// reviewer measured the ship-slice integration route (`EngineID(1)`,
-/// declared `running_cost` `Money(20)`, 4-tile hop) earning only `Money(23)`
-/// per delivery under the new revenue formula. At the original
-/// `RUNNING_COST_PERMILLE_SHIP = 900`, a *new* ship on that route already
-/// pays `Money(18)` per period against that `Money(23)` (a 22% margin), and
-/// a fully aged one (`RUNNING_COST_AGE_SURCHARGE_CAP_PERMILLE` = 2x) pays
-/// `Money(36)` -- which is *more* than the delivery earns whenever a
-/// low-throughput route manages only one such delivery per period. At these
-/// lower multipliers the same new ship pays `Money(7)` per period (a ~70%
-/// margin against `Money(23)`) and a fully aged one pays `Money(14)` (a
-/// ~39% margin) -- so an infrequently-served short-haul route stays
-/// profitable even late in a vehicle's life, while a busy, well-served route
-/// (`a_served_supply_chain_earns_its_operator_money`, ~Money(624) old-formula revenue
-/// over the same span) still pays its running costs many times over.
-pub const RUNNING_COST_PERMILLE_TRAIN: i64 = 400;
-pub const RUNNING_COST_PERMILLE_ROAD: i64 = 280;
-pub const RUNNING_COST_PERMILLE_SHIP: i64 = 350;
-pub const RUNNING_COST_PERMILLE_AIRCRAFT: i64 = 700;
-
-/// Extra running cost per period of age, in permille of the base cost.
-/// Old vehicles cost more to keep running.
-pub const RUNNING_COST_AGE_SURCHARGE_PERMILLE: i64 = 4;
-
-/// Ceiling on the age surcharge, in permille, so an ancient vehicle does not
-/// cost an unbounded amount.
-pub const RUNNING_COST_AGE_SURCHARGE_CAP_PERMILLE: i64 = 1_000;
+/// Ticks in a year: 365 days of 74 ticks. Running costs are quoted per year, as in OpenTTD.
+pub const TICKS_PER_YEAR: u32 = 365 * 74;
 
 /// Running cost charged for a vehicle whose engine declares none.
 pub const MIN_RUNNING_COST: i64 = 1;
@@ -59,33 +30,10 @@ pub const RESALE_PERMILLE: i64 = 800;
 /// (stations, airports, bridges, tunnels, and rail/road tiles), regardless of
 /// whether any vehicle ever visits them.
 ///
-/// Retuned down from the initially-suggested 20/120/15/25 for
-/// station/airport/bridge/tunnel (rail/road tile costs kept as suggested --
-/// 2 and 1 -- since they were already small enough not to swamp a route by
-/// themselves): a controller review measured
-/// `a_served_supply_chain_earns_its_operator_money`
-/// (`crates/transport-sim/tests/test_delivery_revenue.rs`) -- two
-/// company-owned stations, one ship, a single 200-unit delivery over 16
-/// tiles, ticked for 20 economy periods -- clearing only `Money(484)` net of
-/// running costs under the existing calibration. At the suggested
-/// `MAINTENANCE_PER_STATION = 20`, two stations over 20 periods alone would
-/// cost `2 * 20 * 20 = Money(800)`, more than triple that surplus, bankrupting
-/// a perfectly healthy route. Likewise
-/// `test_passenger_bus_service_between_towns`
-/// (`crates/transport-sim/tests/test_road_vehicles.rs`) -- 2 road stops + 5
-/// road tiles, ticked across exactly one period boundary -- clears only
-/// `Money(38)` net; at the suggested station cost, `2 * 20 = Money(40)` from
-/// stations alone (before even counting the road tiles) would already erase
-/// it.
-///
-/// These values are the suggested station/airport/bridge/tunnel figures
-/// divided by 4 (rounded to the nearest whole unit), which preserves their
-/// relative order (airport costliest, then tunnel, then station, then
-/// bridge, then track) while leaving both routes above comfortably
-/// profitable: two stations now cost `2 * 5 * 20 = Money(200)` over the same
-/// 20 periods (leaving `Money(284)` of the `Money(484)` surplus), and the bus
-/// stop pair plus five road tiles cost `2 * 5 + 5 * 1 = Money(15)` against the
-/// `Money(38)` margin (leaving `Money(23)`).
+/// Tuned by hand, not ported (docs/findings.md, F10). They were chosen for a
+/// period of 100 ticks and the income before the port of OpenTTD's formula;
+/// a period is now 22 times longer, so upkeep is 22 times lighter per tick.
+/// The order is meant: airport, tunnel, station, bridge, track.
 pub const MAINTENANCE_PER_RAIL_TILE: i64 = 2;
 pub const MAINTENANCE_PER_ROAD_TILE: i64 = 1;
 pub const MAINTENANCE_PER_STATION: i64 = 5;

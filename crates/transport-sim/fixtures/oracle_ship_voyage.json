@@ -6,10 +6,16 @@
     },
     "vehicles": {
       "1": {
-        "position": { "x": 2, "y": 2 },
+        "position": {
+          "x": 2,
+          "y": 2
+        },
         "state": "Idle",
         "cargo": [
-          [1, 40]
+          [
+            1,
+            40
+          ]
         ]
       }
     },
@@ -19,16 +25,22 @@
     }
   },
   {
-    "tick": 1,
+    "tick": 100,
     "companies": {
       "1": 10000
     },
     "vehicles": {
       "1": {
-        "position": { "x": 3, "y": 2 },
+        "position": {
+          "x": 2,
+          "y": 2
+        },
         "state": "Traveling",
         "cargo": [
-          [1, 40]
+          [
+            1,
+            40
+          ]
         ]
       }
     },
@@ -38,16 +50,22 @@
     }
   },
   {
-    "tick": 2,
+    "tick": 200,
     "companies": {
       "1": 10000
     },
     "vehicles": {
       "1": {
-        "position": { "x": 4, "y": 2 },
+        "position": {
+          "x": 4,
+          "y": 2
+        },
         "state": "Traveling",
         "cargo": [
-          [1, 40]
+          [
+            1,
+            40
+          ]
         ]
       }
     },
@@ -57,16 +75,22 @@
     }
   },
   {
-    "tick": 3,
+    "tick": 300,
     "companies": {
       "1": 10000
     },
     "vehicles": {
       "1": {
-        "position": { "x": 5, "y": 2 },
+        "position": {
+          "x": 5,
+          "y": 2
+        },
         "state": "Traveling",
         "cargo": [
-          [1, 40]
+          [
+            1,
+            40
+          ]
         ]
       }
     },
@@ -76,13 +100,16 @@
     }
   },
   {
-    "tick": 4,
+    "tick": 400,
     "companies": {
       "1": 10000
     },
     "vehicles": {
       "1": {
-        "position": { "x": 6, "y": 2 },
+        "position": {
+          "x": 6,
+          "y": 2
+        },
         "state": "Loading",
         "cargo": []
       }
@@ -95,13 +122,16 @@
     }
   },
   {
-    "tick": 5,
+    "tick": 500,
     "companies": {
       "1": 10000
     },
     "vehicles": {
       "1": {
-        "position": { "x": 6, "y": 2 },
+        "position": {
+          "x": 6,
+          "y": 2
+        },
         "state": "Loading",
         "cargo": []
       }

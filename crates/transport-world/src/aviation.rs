@@ -376,12 +376,12 @@ impl AircraftDef {
     pub fn default_propeller() -> Self {
         Self {
             engine_id: EngineID(10),
-            name: "Ploddyphut 100 (Turboprop)".into(),
+            name: "Sampson U52".into(),
             aircraft_type: AircraftType::SmallPropeller,
             max_speed_kmh: 240,
-            capacity: 20,
-            cost: Money(22_000),
-            running_cost: Money(320),
+            capacity: 25,
+            cost: Money(38_281),
+            running_cost: Money(3_187),
             min_runway_length: 4,
         }
     }
@@ -389,12 +389,12 @@ impl AircraftDef {
     pub fn default_jetliner() -> Self {
         Self {
             engine_id: EngineID(11),
-            name: "Bakewell Luckett LB-8 (Jetliner)".into(),
+            name: "Bakewell Luckett LB-8".into(),
             aircraft_type: AircraftType::PassengerJetliner,
             max_speed_kmh: 780,
-            capacity: 120,
-            cost: Money(180_000),
-            running_cost: Money(1_850),
+            capacity: 200,
+            cost: Money(49_218),
+            running_cost: Money(9_000),
             min_runway_length: 6,
         }
     }
@@ -402,12 +402,12 @@ impl AircraftDef {
     pub fn default_helicopter() -> Self {
         Self {
             engine_id: EngineID(12),
-            name: "JH-70 (Helicopter)".into(),
+            name: "Tricario Helicopter".into(),
             aircraft_type: AircraftType::Helicopter,
             max_speed_kmh: 210,
-            capacity: 16,
-            cost: Money(35_000),
-            running_cost: Money(480),
+            capacity: 40,
+            cost: Money(41_015),
+            running_cost: Money(3_037),
             min_runway_length: 0,
         }
     }

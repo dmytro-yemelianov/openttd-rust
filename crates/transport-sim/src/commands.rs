@@ -1623,6 +1623,7 @@ impl World {
                     kind: transport_types::enum_::VehicleKind::Aircraft,
                     position: spawn_pos,
                     velocity: 0,
+                    motion: Default::default(),
                     sub_tile_position: (8, 8),
                     current_order: None,
                     state: VehicleState::Idle,

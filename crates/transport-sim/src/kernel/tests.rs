@@ -200,7 +200,7 @@ fn test_microkernel_movement_and_logistics_slice() {
     assert_eq!(loaded[0].1, CargoAmount(40));
 
     // Ticks: Ship travels towards Dock Beta until it reaches (8, 5)
-    for _ in 0..10 {
+    for _ in 0..400 {
         kernel.tick().unwrap();
         if kernel.world.vehicles.get(&ship_id).unwrap().position == TileIndex::new(8, 5) {
             break;
@@ -366,11 +366,12 @@ fn kernel_transfer_cargo_keeps_packets_in_step_with_cargo() {
 #[test]
 fn kernel_transfer_cargo_unload_pays_the_expected_revenue_and_matches_the_logistics_path() {
     // 25 units of CargoType(0), loaded at a station 7 tiles from the
-    // delivery tile, delivered 7 ticks after loading. Hand-computed, following
-    // OpenTTD's GetTransportedGoodsIncome for passengers (price 3185, full time
-    // factor 255 because no transit period has passed):
-    //   25 * 7 * 255 * 3185 / 2^21 = 67 (truncates)
-    const EXPECTED_REVENUE: i64 = 67;
+    // delivery tile, delivered 600 ticks after loading: 3 whole transit periods
+    // of 185 ticks. Hand-computed, following OpenTTD's
+    // GetTransportedGoodsIncome for passengers (price 3185, time factor
+    // 255 - 3, as they lose value from the first period on):
+    //   25 * 7 * 252 * 3185 / 2^21 = 66 (truncates)
+    const EXPECTED_REVENUE: i64 = 66;
 
     let source = StationID(1);
     let source_tile = TileIndex::new(2, 2);
@@ -407,7 +408,7 @@ fn kernel_transfer_cargo_unload_pays_the_expected_revenue_and_matches_the_logist
         .packets
         .push(CargoPacket::new(CargoPacketID(1), CargoType(0), 25, source, Ticks(3)));
     kernel_a.world.vehicles.insert(vehicle_a, vehicle);
-    kernel_a.world.tick = Ticks(10); // loaded on tick 3, unloaded on tick 10: transit 7
+    kernel_a.world.tick = Ticks(603); // loaded on tick 3, unloaded on tick 603
 
     struct TransferCargoUnloadDriver {
         vehicle_id: VehicleID,
@@ -453,16 +454,15 @@ fn kernel_transfer_cargo_unload_pays_the_expected_revenue_and_matches_the_logist
 
     assert_eq!(
         revenue_a, EXPECTED_REVENUE,
-        "Kernel TransferCargo unload must pay exactly delivery_revenue(25, 7, 7, passengers) \
+        "Kernel TransferCargo unload must pay exactly delivery_revenue(25, 7, 600, passengers) \
          = {EXPECTED_REVENUE}, got {revenue_a}"
     );
 
     // --- Scenario B: the same delivery through the automatic LogisticsDriver
     // path, for parity. Cargo waits at the source station; the vehicle
     // starts there and travels to the destination under its own orders, so
-    // both distance and transit time come out to 7 exactly as in Scenario A
-    // (1 tile per tick in this movement model, loaded the instant the
-    // vehicle is found at the source station).
+    // the distance is 7 and the voyage lasts as many transit periods as in
+    // Scenario A (about 86 ticks per tile at 24 km/h).
     let mut kernel_b = Microkernel::new(MapSize::new(16, 16));
     let company_b = CompanyID(1);
     kernel_b.world.companies.insert(
@@ -510,7 +510,7 @@ fn kernel_transfer_cargo_unload_pays_the_expected_revenue_and_matches_the_logist
     let before_b = kernel_b.world.companies[&company_b].money;
     let mut loaded_at_tick = None;
     let mut delivered_tick = None;
-    for _ in 0..30 {
+    for _ in 0..900 {
         let tick_before = kernel_b.world.tick;
         kernel_b.tick().expect("microkernel tick failed");
         let vehicle = &kernel_b.world.vehicles[&vehicle_b];
@@ -527,9 +527,9 @@ fn kernel_transfer_cargo_unload_pays_the_expected_revenue_and_matches_the_logist
     let delivered_tick = delivered_tick
         .expect("the vehicle must have delivered its cargo for this test to mean anything");
     assert_eq!(
-        delivered_tick.0 - loaded_at_tick.0,
-        7,
-        "sanity check: 1 tile per tick over 7 tiles must take 7 ticks"
+        (delivered_tick.0 - loaded_at_tick.0) / transport_economy::tuning::CARGO_AGING_TICKS,
+        3,
+        "sanity check: both voyages must last 3 transit periods"
     );
 
     let after_b = kernel_b.world.companies[&company_b].money;

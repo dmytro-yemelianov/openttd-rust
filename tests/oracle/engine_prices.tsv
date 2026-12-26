@@ -1,0 +1,95 @@
+# Game: tools/port/oracle/game/main.nut, seed 1
+# commit: 18fc940ebf4a837d8f510050774ec20a2acab63a
+0 0 10937 1093 64 -1 300 47 136 Kirby Paul Tank (Steam)
+8 0 20312 2625 112 -1 1000 131 381 Chaney 'Jubilee' (Steam)
+9 0 29687 3062 128 -1 1200 162 471 Ginzu 'A4' (Steam)
+27 0 1929 0 0 40 -1 25 -1 Passenger Carriage
+28 0 1781 0 0 30 -1 21 -1 Mail Van
+29 0 1375 0 0 30 -1 18 -1 Coal Truck
+30 0 1562 0 0 30 -1 24 -1 Oil Tanker
+31 0 1500 0 0 25 -1 20 -1 Livestock Van
+32 0 1484 0 0 25 -1 21 -1 Goods Van
+33 0 1421 0 0 30 -1 19 -1 Grain Hopper
+34 0 1414 0 0 30 -1 16 -1 Wood Truck
+35 0 1398 0 0 30 -1 19 -1 Iron Ore Hopper
+36 0 1531 0 0 20 -1 18 -1 Steel Truck
+37 0 1992 0 0 20 -1 30 -1 Armoured Van
+116 1 6562 568 56 31 90 10 29 MPS Regal Bus
+123 1 5906 562 48 20 120 9 26 Balogh Coal Truck
+126 1 6289 562 48 22 120 9 26 MPS Mail Truck
+132 1 6015 562 48 21 120 9 26 Witcombe Oil Tanker
+135 1 5742 562 48 14 120 9 26 Talbott Livestock Van
+138 1 5851 562 48 14 120 9 26 Balogh Goods Truck
+141 1 6234 562 48 20 120 9 26 Hereford Grain Truck
+144 1 6453 562 48 20 120 9 26 Witcombe Wood Truck
+147 1 6617 562 48 22 120 9 26 MPS Iron Ore Truck
+150 1 6125 562 48 15 120 9 26 Balogh Steel Truck
+153 1 7929 562 48 12 120 9 26 Balogh Armoured Truck
+204 2 40625 3062 24 220 -1 -1 -1 MPS Oil Tanker
+206 2 24375 1968 32 100 -1 -1 -1 MPS Passenger Ferry
+211 2 32500 3281 24 160 -1 -1 -1 Yate Cargo Ship
+215 3 38281 3187 118 25 -1 -1 -1 Sampson U52
+216 3 41015 3750 118 65 -1 -1 -1 Coleman Count
+219 3 41015 3675 118 30 -1 -1 -1 Bakewell Cotswald LB-3
+10 0 34375 2843 144 -1 1600 170 494 SH '8P' (Steam)
+11 0 17187 1726 112 76 600 64 186 Manley-Morel DMU (Diesel)
+13 0 23437 1929 128 -1 1250 72 209 SH/Hendry '25' (Diesel)
+14 0 26562 2437 144 -1 1750 101 293 UU '37' (Diesel)
+15 0 28125 2843 160 -1 2580 112 325 Floss '47' (Diesel)
+23 0 40625 3375 160 -1 3600 84 244 SH '30' (Electric)
+24 0 46875 3843 176 -1 5000 82 238 SH '40' (Electric)
+117 1 7656 800 88 35 120 15 43 Hereford Leopard Bus
+124 1 7000 1050 88 25 220 12 34 Uhl Coal Truck
+133 1 7656 1050 88 25 220 12 34 Foster Oil Tanker
+139 1 7109 1050 88 16 220 12 34 Craighead Goods Truck
+145 1 7492 1050 88 22 220 12 34 Foster Wood Truck
+205 2 44687 2734 40 350 -1 -1 -1 CS-Inc. Oil Tanker
+207 2 28437 1750 64 130 -1 -1 -1 FFP Passenger Ferry
+208 2 37578 4156 112 100 -1 -1 -1 Bakewell 300 Hovercraft
+212 2 36562 2471 40 190 -1 -1 -1 Bakewell Cargo Ship
+217 3 43750 4875 236 90 -1 -1 -1 FFP Dart
+218 3 205078 9375 579 100 -1 -1 -1 Yate Haugan
+220 3 49218 9000 236 200 -1 -1 -1 Bakewell Luckett LB-8
+221 3 46484 5625 236 100 -1 -1 -1 Bakewell Luckett LB-9
+223 3 51953 7200 236 220 -1 -1 -1 Bakewell Luckett LB-10
+225 3 43750 5062 236 95 -1 -1 -1 Yate Aerospace YAC 1-11
+226 3 49218 9000 236 170 -1 -1 -1 Darwin 100
+227 3 46484 5812 236 110 -1 -1 -1 Darwin 200
+228 3 82031 9487 236 300 -1 -1 -1 Darwin 300
+232 3 68359 8437 236 240 -1 -1 -1 Guru Galaxy
+233 3 54687 8812 236 260 -1 -1 -1 Airtaxi A21
+253 3 41015 3037 80 40 -1 -1 -1 Tricario Helicopter
+12 0 21875 1421 120 80 700 76 221 'Dash' (Diesel)
+22 0 31250 3859 200 8 4500 140 407 SH '125' (Diesel)
+25 0 62500 4500 240 -1 7000 180 523 'T.I.M.' (Electric)
+26 0 67187 4687 264 -1 8000 190 552 'AsiaStar' (Electric)
+54 0 81250 4312 304 -1 9000 95 276 'X2001' (Electric)
+57 0 1929 0 0 45 -1 25 -1 Passenger Carriage
+58 0 1781 0 0 35 -1 21 -1 Mail Van
+59 0 1375 0 0 35 -1 18 -1 Coal Truck
+60 0 1562 0 0 35 -1 24 -1 Oil Tanker
+61 0 1500 0 0 30 -1 20 -1 Livestock Van
+62 0 1484 0 0 30 -1 21 -1 Goods Van
+63 0 1421 0 0 35 -1 19 -1 Grain Hopper
+64 0 1414 0 0 35 -1 16 -1 Wood Truck
+65 0 1398 0 0 35 -1 19 -1 Iron Ore Hopper
+66 0 1531 0 0 25 -1 18 -1 Steel Truck
+67 0 1992 0 0 25 -1 30 -1 Armoured Van
+118 1 8203 1112 112 37 150 17 49 Foster Bus
+127 1 7382 1050 88 28 220 12 34 Reynard Mail Truck
+136 1 7109 1050 88 16 220 12 34 Uhl Livestock Van
+142 1 7273 1050 88 25 220 12 34 Thomas Grain Truck
+148 1 7656 1050 88 25 220 12 34 Uhl Iron Ore Truck
+151 1 7382 1050 88 18 220 12 34 Uhl Steel Truck
+154 1 9296 1050 88 15 220 12 34 Uhl Armoured Truck
+222 3 49218 9187 236 150 -1 -1 -1 Bakewell Luckett LB80
+224 3 54687 7125 236 230 -1 -1 -1 Bakewell Luckett LB-11
+229 3 49218 7875 236 200 -1 -1 -1 Darwin 400
+230 3 51953 8250 236 240 -1 -1 -1 Darwin 500
+231 3 73828 8625 236 260 -1 -1 -1 Darwin 600
+234 3 51953 8250 236 210 -1 -1 -1 Airtaxi A31
+235 3 49218 6375 236 160 -1 -1 -1 Airtaxi A32
+236 3 71093 7875 236 220 -1 -1 -1 Airtaxi A33
+237 3 43750 4687 236 80 -1 -1 -1 Yate Aerospace YAe46
+238 3 46484 5437 236 85 -1 -1 -1 Dinger 100
+254 3 46484 2887 128 55 -1 -1 -1 Guru X2 Helicopter

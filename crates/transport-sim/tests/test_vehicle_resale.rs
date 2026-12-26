@@ -109,7 +109,7 @@ fn selling_a_new_vehicle_returns_the_resale_value_and_removes_it() {
 /// this fix, `Command::SellVehicle`'s handler priced resale by looking up
 /// `world.engines.get(&vehicle.engine_id)` for every kind; that lookup always
 /// MISSED for an aircraft, `unwrap_or(Money::ZERO)` kicked in, and
-/// `resale_value(0, _)` is `Money(0)` -- a company that paid `Money(22_000)`
+/// `resale_value(0, _)` is `Money(0)` -- a company that paid `Money(38_281)`
 /// for this aircraft recovered nothing at all when selling it. This test
 /// would have caught that: it pins a NONZERO, hand-computed resale value,
 /// not merely "the sale succeeded" (the pre-existing
@@ -146,11 +146,11 @@ fn selling_an_aircraft_returns_a_nonzero_hand_computed_resale_value() {
         other => panic!("expected an aircraft purchase, got {other:?}"),
     };
 
-    // `AircraftDef::default_propeller`: cost `Money(22_000)`. Sold
+    // `AircraftDef::default_propeller`: cost `Money(38_281)`. Sold
     // immediately after purchase, so age_periods == 0:
-    // depreciated_value(22_000, 0) == 22_000 (no decay yet), and
-    // resale_value = 22_000 * RESALE_PERMILLE(800) / 1000 == 17_600.
-    let expected_proceeds = Money(17_600);
+    // depreciated_value(38_281, 0) == 38_281 (no decay yet), and
+    // resale_value = 38_281 * RESALE_PERMILLE(800) / 1000 == 30_624.
+    let expected_proceeds = Money(30_624);
     let before_sale = sim.world.companies[&company_id].money;
 
     let result = sim.process_command(Command::SellVehicle {
@@ -167,7 +167,7 @@ fn selling_an_aircraft_returns_a_nonzero_hand_computed_resale_value() {
             assert_eq!(
                 proceeds, expected_proceeds,
                 "an aircraft's resale proceeds must be computed from its OWN \
-                 AircraftDef price (22_000), never Money(0) from a missing \
+                 AircraftDef price (38_281), never Money(0) from a missing \
                  `world.engines` lookup"
             );
             assert!(proceeds > Money::ZERO);

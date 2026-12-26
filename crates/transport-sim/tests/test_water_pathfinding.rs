@@ -187,7 +187,7 @@ fn test_microkernel_solver_phase_drives_ship_around_peninsula() {
 
     // Advance simulation until ship reaches East Dock
     let mut reached = false;
-    for _ in 0..25 {
+    for _ in 0..1_500 {
         kernel.tick().unwrap();
         let pos = kernel.world.vehicles.get(&ship_id).unwrap().position;
 

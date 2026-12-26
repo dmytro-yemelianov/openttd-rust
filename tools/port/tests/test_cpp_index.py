@@ -39,6 +39,14 @@ class CppIndex(unittest.TestCase):
     def test_functions_and_their_lines(self):
         self.assertEqual(ci.functions(CPP), [("ApplyIt", 7, 12), ("Town::Grow", 14, 18), ("OneLine", 20, 20)])
 
+    def test_a_template_class_is_named_without_its_parameters(self):
+        text = "template <class T, VehicleType Type>\nint Ground<T, Type>::Power() const\n{\n\treturn 1;\n}\n"
+        self.assertEqual(ci.functions(text), [("Ground::Power", 2, 5)])
+
+    def test_functions_inside_a_class_body(self):
+        text = "struct A {\n\tint x;\n\tint F(); ///< declared\n\tinline uint G(uint a)\n\t{\n\t\treturn H(a);\n\t}\n};\nint Free()\n{\n\treturn 0;\n}\n"
+        self.assertEqual(ci.member_functions(text), [("G", 4, 7)])
+
     def test_a_citation_of_a_missing_function_is_reported_with_the_right_file(self):
         rows = [["clear_cmd.cpp", "DrawTile_Clear", "1", "9", "0"]]
         bad = ci.bad_citations(rows, {("landscape.cpp", "DrawTile_Clear"): ["a.rs:3"], ("clear_cmd.cpp", "DrawTile_Clear"): ["b.rs:1"]})

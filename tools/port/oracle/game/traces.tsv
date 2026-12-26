@@ -1,0 +1,7 @@
+# Traces of record_game.sh and the functions whose result they show. One line per function.
+# trace	file	function
+road_run	ground_vehicle.cpp	GroundVehicle::GetAcceleration
+road_run	ground_vehicle.hpp	DoUpdateSpeed
+road_run	vehicle_base.h	GetAdvanceSpeed
+rail_run	ground_vehicle.cpp	GroundVehicle::PowerChanged
+ship_run	ship_cmd.cpp	ShipAccelerate

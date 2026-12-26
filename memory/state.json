@@ -401,7 +401,7 @@
     "PLAN.md phases 0-6 and specs/003 are fully consumed; Horizon 4 P1 is complete and specced in docs/superpowers/specs/2026-09-13-horizon-4-economy-design.md. P2 (company finance lifecycle: calendar, loans, interest, statements, insolvency) is the next work package.",
     "BuildStation still accepts tiles occupied by an unowned industry or house and overwrites them; test_industry_supply_chain depends on a dock overlapping its mine.",
     "Rejected API commands are dropped silently: ApiSubsystemDriver has a typed CommandFailure but no event to publish it.",
-    "TrainConsist::step_speed keeps whole km/h, so at 0.033 s per tick the gain (under 1 km/h) is truncated to 0 and trains in MovementDriver never accelerate.",
+    "Aircraft still move a tile per tick and use step_speed; ships, trains and road vehicles use the ported OpenTTD rule (transport-world/src/motion.rs, transport-sim/src/driving.rs). TrainConsist::step_speed and RoadVehicleConsist::step_speed are no longer used by the simulation.",
     "The WAL is trimmed only when AsyncPersistenceDriver saves to its default path, back to the snapshot before the last one (the .bak). It grows about 0.5 KB per vehicle per tick in between, so with_journal needs with_snapshot_interval.",
     "The browser fetches the OpenGFX sprites from web/assets/sprites instead of embedding them in the wasm binary. web/assets/sprites must equal assets/sprites/curated (tested).",
     "Airports, roads, rail, trains, road vehicles and aircraft have no curated sprites and are drawn procedurally. Camera::screen_to_world ignores elevation, so clicks on high ground select a tile further back."

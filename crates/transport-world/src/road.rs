@@ -34,45 +34,45 @@ impl RoadVehicleDef {
             name: "MPS Regal Bus".into(),
             kind: RoadVehicleKind::Bus,
             road_type: RoadType::Standard,
-            power_hp: 180,
-            weight_empty_tonnes: 12,
-            max_speed_kmh: 70,
-            capacity: CargoAmount(35),
+            power_hp: 90,
+            weight_empty_tonnes: 10,
+            max_speed_kmh: 56,
+            capacity: CargoAmount(31),
             cargo_type: CargoType(0), // Passengers
-            cost: Money(4500),
-            running_cost: Money(80),
+            cost: Money(6_562),
+            running_cost: Money(568),
         }
     }
 
     pub fn default_truck() -> Self {
         Self {
             engine_id: EngineID(102),
-            name: "Thornycroft Coal Truck".into(),
+            name: "Balogh Coal Truck".into(),
             kind: RoadVehicleKind::Truck,
             road_type: RoadType::Standard,
-            power_hp: 240,
-            weight_empty_tonnes: 14,
-            max_speed_kmh: 65,
-            capacity: CargoAmount(25),
+            power_hp: 120,
+            weight_empty_tonnes: 9,
+            max_speed_kmh: 48,
+            capacity: CargoAmount(20),
             cargo_type: CargoType(1), // Coal
-            cost: Money(5000),
-            running_cost: Money(95),
+            cost: Money(5_906),
+            running_cost: Money(562),
         }
     }
 
     pub fn default_goods_truck() -> Self {
         Self {
             engine_id: EngineID(103),
-            name: "Leyland Box Truck".into(),
+            name: "Balogh Goods Truck".into(),
             kind: RoadVehicleKind::Truck,
             road_type: RoadType::Standard,
-            power_hp: 250,
-            weight_empty_tonnes: 13,
-            max_speed_kmh: 75,
-            capacity: CargoAmount(20),
-            cargo_type: CargoType(3), // Goods
-            cost: Money(5200),
-            running_cost: Money(90),
+            power_hp: 120,
+            weight_empty_tonnes: 9,
+            max_speed_kmh: 48,
+            capacity: CargoAmount(14),
+            cargo_type: CargoType::GOODS,
+            cost: Money(5_851),
+            running_cost: Money(562),
         }
     }
 }

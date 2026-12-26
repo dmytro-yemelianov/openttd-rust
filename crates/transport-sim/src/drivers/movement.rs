@@ -101,7 +101,14 @@ impl MovementDriver {
                         v.current_order = Some(OrderIndex(next_idx as u16));
                         v.state = VehicleState::Loading;
                     }
+                    ctx.world.stop_vehicle(vehicle_id);
                 } else if let Some(target) = target_tile {
+                    if !ctx.world.drive_vehicle(vehicle_id) {
+                        if let Some(v) = ctx.world.vehicles.get_mut(&vehicle_id) {
+                            v.state = VehicleState::Traveling;
+                        }
+                        return;
+                    }
                     let next_pos = if let Some(waypoint) = planned_waypoint {
                         waypoint
                     } else {
@@ -126,9 +133,12 @@ impl MovementDriver {
                         v.next_waypoint = None;
                     }
 
-                    // If this vehicle is a train consist, update speed and wagon chain positions
+                    if arrived {
+                        ctx.world.stop_vehicle(vehicle_id);
+                    }
+
+                    // If this vehicle is a train consist, pull the wagons along
                     if let Some(consist) = ctx.world.train_consists.get_mut(&vehicle_id) {
-                        consist.step_speed(0.033, 0);
                         let mut prev_pos = vehicle_pos;
                         let mut prev_track = consist.current_track;
                         for wagon in &mut consist.wagons {

@@ -67,6 +67,8 @@ pub struct VehicleProgress {
     pub current_order: Option<OrderIndex>,
     pub state: VehicleState,
     pub next_waypoint: Option<TileIndex>,
+    #[serde(default)]
+    pub motion: transport_world::motion::Motion,
     /// Set for vehicles with a train consist
     pub train: Option<TrainProgress>,
 }

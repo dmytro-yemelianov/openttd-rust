@@ -65,7 +65,7 @@ fn test_train_purchase_populates_consist_and_attaches_wagons() {
     // Verify wagon coupled into consist
     let updated_consist = sim.world.train_consists.get(&vid).unwrap();
     assert_eq!(updated_consist.wagons.len(), 1);
-    assert_eq!(updated_consist.wagons[0].def.name, "Passenger Coach");
+    assert_eq!(updated_consist.wagons[0].def.name, "Passenger Carriage");
     assert_eq!(updated_consist.wagons[0].position, track_tile);
 }
 

@@ -110,7 +110,7 @@ fn test_step_tick_pays_real_cargo_delivery_revenue_into_the_ledger() {
         "CargoFreight must be recorded into the ledger with the exact delivery revenue, \
          not a fixed placeholder"
     );
-    // Isolation check: tick 1 is not a `TICKS_PER_PERIOD` (100-tick)
+    // Isolation check: tick 1 is not a `TICKS_PER_PERIOD`
     // boundary, so no running cost or maintenance should have been charged
     // or recorded alongside the revenue.
     assert_eq!(app.ledger.current_tick.cost_running, 0);
@@ -121,7 +121,7 @@ fn test_step_tick_pays_real_cargo_delivery_revenue_into_the_ledger() {
 /// ledger under their real categories. `cost_maintenance` in particular was
 /// unreachable dead state before this task (no category ever routed into
 /// it), so this asserts it is actually non-zero after a real fleet-and-
-/// network scenario ticks across a `TICKS_PER_PERIOD` (100-tick) boundary --
+/// network scenario ticks across a `TICKS_PER_PERIOD` boundary --
 /// not merely that the category exists.
 #[test]
 fn test_rail_demo_running_cost_and_maintenance_populate_the_ledger() {
@@ -130,8 +130,8 @@ fn test_rail_demo_running_cost_and_maintenance_populate_the_ledger() {
     // Two owned stations and owned rail track already exist in this demo,
     // and both trains own an engine, so both running cost and
     // infrastructure maintenance must be non-zero once a period boundary
-    // (tick 100) has been crossed and archived.
-    app.run_ticks(150);
+    // has been crossed and archived.
+    app.run_ticks(transport_sim::TICKS_PER_MONTH + 50);
 
     let total_running: i64 = app
         .ledger

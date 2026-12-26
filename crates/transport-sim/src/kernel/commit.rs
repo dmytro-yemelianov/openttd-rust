@@ -188,6 +188,7 @@ impl World {
             current_order: vehicle.current_order,
             state: vehicle.state,
             next_waypoint: vehicle.next_waypoint,
+            motion: vehicle.motion,
             train: self
                 .train_consists
                 .get(&vehicle_id)
@@ -205,6 +206,7 @@ impl World {
             vehicle.current_order = progress.current_order;
             vehicle.state = progress.state;
             vehicle.next_waypoint = progress.next_waypoint;
+            vehicle.motion = progress.motion;
         }
         if let (Some(consist), Some(train)) = (
             self.train_consists.get_mut(&progress.vehicle_id),
