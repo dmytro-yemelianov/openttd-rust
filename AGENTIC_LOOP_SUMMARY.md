@@ -22,7 +22,7 @@ Gates below were re-run on 2026-09-13 at `feat/horizon-3-roads-bridges-aviation`
   - `transport-cli`: Runnable CLI binary with live ANSI viewport, telemetry dashboard, interactive/demo modes.
   - `transport-wasm`: WebAssembly bridge and HTML5 Canvas host.
 
-- **275/275 Passing Tests**: `cargo test --workspace --locked` passes 100% across all crates.
+- **307/307 Passing Tests**: `cargo test --workspace --locked` passes 100% across all crates.
 - **Zero Compiler & Clippy Warnings**: `cargo clippy --workspace --locked --all-targets -- -D warnings` is clean.
 - **Formal Verification in Lean 4**: `lake build` completes in 19 jobs with zero errors — `Transport.lean` plus 16 `Transport.*` proof modules (RoadTopology, BridgeTunnel, Aviation, Render, WorldRender, Atlas, Scenario, Dashboard, Tools, RingBuffer, PeepEconomy, JournalIntegrity, PathfindingBudget, TraceEquivalence, IDValidity, PersonLocation).
 - **Automated CI/CD**: `.github/workflows/rust.yml` enforces `cargo check`, `cargo clippy -D warnings`, `cargo test`, `lake build` and `tools/check_lean_coverage.py` on all pushes and PRs.
@@ -60,7 +60,7 @@ The simulation has a real economy (Horizon 4, P1), computed by `transport-econom
 ## Known Gaps
 
 - `cargo fmt --all --check` reports pre-existing diffs (e.g. `crates/transport-api/examples/terminal_sim.rs`). CI does not run `cargo fmt`.
-- `wasm-pack` is not installed locally; `web/pkg` is rebuilt through `wasm-bindgen`.
+- `web/pkg` is rebuilt by hand with the `wasm-bindgen` CLI version pinned in `Cargo.lock`; nothing checks it is current.
 - `PLAN.md` (phases 0-6) and `specs/003-correctness-and-performance-plan.md` are fully consumed. There is no written plan past Horizon 3 — the next horizon still needs to be chosen.
 
 ## Running the Simulation
