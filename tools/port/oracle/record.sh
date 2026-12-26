@@ -44,4 +44,7 @@ grep -v '^#' tools/port/oracle/traces.tsv | while IFS=$'\t' read -r name file fn
   mv "$tmp/$name.tsv" "$out/$name.tsv"
   echo "$name: $(grep -vc '^#' "$out/$name.tsv") cases"
 done
-if [ "${1:-}" = --check ]; then diff -r "$out" tests/oracle && echo "traces match OpenTTD"; fi
+if [ "${1:-}" = --check ]; then
+  for t in "$out"/*.tsv; do diff -q "$t" "tests/oracle/${t##*/}" || exit 1; done
+  echo "traces match OpenTTD"
+fi

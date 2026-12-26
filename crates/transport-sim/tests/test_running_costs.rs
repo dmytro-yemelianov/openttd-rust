@@ -3,13 +3,13 @@
 //! `Simulator::tick()` (used by transport-cli, transport-wasm, and most
 //! transport-sim tests) and `EconomyDriver` (run through `Microkernel`, used
 //! by transport-api, transport-orm, and AI tests) must both charge the same
-//! per-mode, age-adjusted running cost from
+//! running cost from
 //! `transport_economy::costs::running_cost`, not a flat token rate on one
 //! path and nothing at all on the other.
 
 use transport_sim::drivers::EconomyDriver;
 use transport_sim::kernel::Microkernel;
-use transport_sim::{Command, CommandResult, CommandSuccess, Simulator, World};
+use transport_sim::{Command, CommandResult, CommandSuccess, Simulator, World, TICKS_PER_MONTH};
 use transport_types::enum_::VehicleKind;
 use transport_types::unit::Money;
 use transport_types::{CompanyID, EngineID, OrderListID, TileIndex, VehicleID};
@@ -35,7 +35,7 @@ fn an_idle_fleet_drains_the_treasury() {
     let company_id = CompanyID(1);
     sim.world.companies.insert(
         company_id,
-        Company::new(company_id, "Idle Co".into(), Money(10_000), 0x00FF00),
+        Company::new(company_id, "Idle Co".into(), Money(50_000), 0x00FF00),
     );
 
     let order_list_id = match unwrap_success(sim.process_command(Command::CreateOrderList {})) {
@@ -55,7 +55,7 @@ fn an_idle_fleet_drains_the_treasury() {
     }));
 
     let before = sim.world.companies[&company_id].money;
-    for _ in 0..(transport_sim::TICKS_PER_MONTH * 3) {
+    for _ in 0..(TICKS_PER_MONTH * 3) {
         sim.tick();
     }
     let after = sim.world.companies[&company_id].money;
@@ -99,8 +99,8 @@ fn install_idle_ship(world: &mut World, company_id: CompanyID) {
 /// TOTAL over an identical span. Before the fix, `EconomyDriver` read
 /// `ctx.tick` from *before* the Microkernel's end-of-tick `advance_tick()`
 /// while `Simulator::tick()` read its tick counter from *after* its own
-/// `advance_tick()`; both charge every 100 ticks, but on schedules offset by
-/// one tick, so over a 300-tick span the Simulator path charged 3 times and
+/// `advance_tick()`; both charge every period, but on schedules offset by
+/// one tick, so over a span of three periods the Simulator path charged 3 times and
 /// the Microkernel path only 2. This test drives an identical fleet through
 /// both paths for an identical number of ticks from an identical starting
 /// balance and asserts the resulting balances match.
@@ -111,7 +111,7 @@ fn both_tick_paths_charge_the_same_total_running_cost_over_identical_spans() {
     let mut sim = Simulator::new(MapSize::new(16, 16));
     install_idle_ship(&mut sim.world, company_id);
     let sim_before = sim.world.companies[&company_id].money;
-    for _ in 0..300 {
+    for _ in 0..(TICKS_PER_MONTH * 3) {
         sim.tick();
     }
     let sim_after = sim.world.companies[&company_id].money;
@@ -120,7 +120,7 @@ fn both_tick_paths_charge_the_same_total_running_cost_over_identical_spans() {
     install_idle_ship(&mut kernel.world, company_id);
     kernel.register_driver(EconomyDriver::new());
     let kernel_before = kernel.world.companies[&company_id].money;
-    for _ in 0..300 {
+    for _ in 0..(TICKS_PER_MONTH * 3) {
         kernel.tick().expect("microkernel tick failed");
     }
     let kernel_after = kernel.world.companies[&company_id].money;
@@ -139,30 +139,15 @@ fn both_tick_paths_charge_the_same_total_running_cost_over_identical_spans() {
 }
 
 /// Ruling (Task 4 fix round 1), Important 3: no existing test drove
-/// `Microkernel` + `EconomyDriver` + a purchased vehicle past the 100-tick
+/// `Microkernel` + `EconomyDriver` + a purchased vehicle past a
 /// period boundary, so `KernelIntent::DeductCost` had never been observed to
-/// actually reduce a company's money with the real per-mode, age-adjusted
-/// formula. This crosses two period boundaries (200 ticks) and pins an exact,
+/// actually reduce a company's money with the real
+/// formula. This crosses two period boundaries and pins an exact,
 /// hand-computed expected balance.
 ///
-/// `EngineID(1)` ("Coastal Cargo Vessel", seeded by `World::new`) is a Ship
-/// with declared `running_cost` `Money(20)`. `RUNNING_COST_PERMILLE_SHIP` is
-/// 350, `RUNNING_COST_AGE_SURCHARGE_PERMILLE` is 4 (permille per period), and
-/// `MIN_RUNNING_COST` is 1 (all from `transport_economy::tuning`, unchanged
-/// by this fix). At the first period boundary (tick 100) the vehicle is 1
-/// period old; at the second (tick 200) it is 2 periods old:
-///
-/// ```text
-/// base       = max(20, 1)                          = 20
-/// tick 100: age_periods = (100 - 0) / 100           = 1
-///           surcharge   = min(1 * 4, 1000)          = 4
-///           cost        = floor(floor(20*350/1000) * (1000+4) / 1000)
-///                       = floor(7 * 1004 / 1000)    = floor(7028/1000) = 7
-/// tick 200: age_periods = (200 - 0) / 100           = 2
-///           surcharge   = min(2 * 4, 1000)          = 8
-///           cost        = floor(7 * 1008 / 1000)    = floor(7056/1000) = 7
-/// total charged over 200 ticks                      = 7 + 7 = 14
-/// ```
+/// `EngineID(1)` ("Yate Cargo Ship", seeded by `World::new`) costs 3281 a year
+/// to run: 3281 * 2220 / 27010 = 269 a period (30 of 365 days of 74 ticks),
+/// so 538 for two.
 #[test]
 fn microkernel_economy_driver_charges_exact_running_cost_across_two_periods() {
     let company_id = CompanyID(1);
@@ -173,16 +158,16 @@ fn microkernel_economy_driver_charges_exact_running_cost_across_two_periods() {
     let before = kernel.world.companies[&company_id].money;
     assert_eq!(before, Money(100_000));
 
-    for _ in 0..200 {
+    for _ in 0..(TICKS_PER_MONTH * 2) {
         kernel.tick().expect("microkernel tick failed");
     }
 
     let after = kernel.world.companies[&company_id].money;
     assert_eq!(
         after,
-        Money(100_000 - 14),
-        "EconomyDriver must charge exactly Money(14) total across two \
-         100-tick periods for this vehicle: got {before:?} -> {after:?}"
+        Money(100_000 - 538),
+        "EconomyDriver must charge exactly Money(538) total across two \
+         periods for this vehicle: got {before:?} -> {after:?}"
     );
 }
 
@@ -193,10 +178,8 @@ fn microkernel_economy_driver_charges_exact_running_cost_across_two_periods() {
 /// `running_costs::periodic_running_costs` priced every vehicle's running
 /// cost by looking up `world.engines.get(&vehicle.engine_id)`; for an
 /// aircraft that lookup always MISSED, `unwrap_or(Money::ZERO)` kicked in,
-/// and `running_cost(Aircraft, 0, _)` floors at `Money(MIN_RUNNING_COST)` =
-/// `Money(1)` forever, regardless of age -- making
-/// `RUNNING_COST_PERMILLE_AIRCRAFT` (700) completely inert for every
-/// aircraft in the simulation.
+/// and `running_cost(Aircraft, 0)` floors at `Money(MIN_RUNNING_COST)` =
+/// `Money(1)` forever, for every aircraft in the simulation.
 #[test]
 fn an_aircrafts_running_cost_is_not_the_money_1_floor() {
     use transport_sim::running_costs::periodic_running_costs;
@@ -225,26 +208,21 @@ fn an_aircrafts_running_cost_is_not_the_money_1_floor() {
         aircraft_type: AircraftType::SmallPropeller,
     }));
 
-    // `AircraftDef::default_propeller`: running_cost `Money(320)`.
-    // At tick 100 (age_periods == 1 for a vehicle built at tick 0):
-    //   base      = max(320, MIN_RUNNING_COST=1)          = 320
-    //   surcharge = min(1 * 4, 1000)                       = 4
-    //   cost      = floor(floor(320*700/1000) * 1004/1000)
-    //             = floor(224 * 1004 / 1000) = floor(224896/1000) = 224
-    let charges = periodic_running_costs(&sim.world, Ticks(100));
+    // `AircraftDef::default_propeller` costs 3187 a year to run:
+    // 3187 * 2220 / 27010 = 261 a period.
+    let charges = periodic_running_costs(&sim.world, Ticks(TICKS_PER_MONTH));
     assert_eq!(
         charges,
-        vec![(company_id, Money(224))],
+        vec![(company_id, Money(261))],
         "an aircraft's running cost must be computed from its OWN \
-         AircraftDef running_cost basis (320), not fall back to \
+         AircraftDef running_cost basis (3187), not fall back to \
          Money::ZERO -> the Money(1) floor from a missing `world.engines` \
          lookup"
     );
     assert_ne!(
         charges[0].1,
         Money(1),
-        "must not be pinned at the MIN_RUNNING_COST floor: \
-         RUNNING_COST_PERMILLE_AIRCRAFT would then be completely inert"
+        "must not be pinned at the MIN_RUNNING_COST floor"
     );
 }
 
@@ -254,10 +232,10 @@ fn an_aircrafts_running_cost_is_not_the_money_1_floor() {
 /// fix, the MONEY charged and the running-cost basis recorded both came from
 /// `world.engines.get(&engine_id)` instead -- and `EngineID(1)`, a
 /// completely plausible id for a caller to pass for a train, is the SHIP
-/// entry in `world.engines` (cost `Money(5000)`, running_cost `Money(20)`).
+/// entry in `world.engines` (cost `Money(32500)`, running_cost `Money(3281)`).
 /// This purchases a train with exactly that colliding `engine_id` and
 /// asserts it is priced from `TrainEngineDef::default_steam()` (cost
-/// `Money(8000)`, running_cost `Money(120)`) instead.
+/// `Money(10937)`, running_cost `Money(1093)`) instead.
 #[test]
 fn a_trains_price_and_running_cost_come_from_train_data_not_ship_data() {
     use transport_sim::running_costs::periodic_running_costs;
@@ -284,7 +262,7 @@ fn a_trains_price_and_running_cost_come_from_train_data_not_ship_data() {
 
     let before_purchase = sim.world.companies[&company_id].money;
     // `EngineID(1)` deliberately: the SAME id `World::new` seeds as the
-    // Ship's entry in `world.engines` (cost 5000, running_cost 20), to prove
+    // Ship's entry in `world.engines` (cost 32500, running_cost 3281), to prove
     // the train is NOT priced off that table.
     unwrap_success(sim.process_command(Command::PurchaseVehicle {
         company_id,
@@ -297,21 +275,19 @@ fn a_trains_price_and_running_cost_come_from_train_data_not_ship_data() {
 
     assert_eq!(
         before_purchase.saturating_sub(after_purchase),
-        Money(8_000),
+        Money(10_937),
         "a train must be charged TrainEngineDef::default_steam()'s cost \
-         (8000), not the Ship entry's 5000 that `EngineID(1)` collides with \
+         (10937), not the Ship entry's 32500 that `EngineID(1)` collides with \
          in `world.engines`"
     );
 
-    // base = max(120, 1) = 120; surcharge = min(1*4, 1000) = 4
-    // cost = floor(floor(120*400/1000) * 1004/1000) = floor(48*1004/1000)
-    //      = floor(48192/1000) = 48
-    let charges = periodic_running_costs(&sim.world, Ticks(100));
+    // 1093 a year: 1093 * 2220 / 27010 = 89 a period.
+    let charges = periodic_running_costs(&sim.world, Ticks(TICKS_PER_MONTH));
     assert_eq!(
         charges,
-        vec![(company_id, Money(48))],
+        vec![(company_id, Money(89))],
         "a train's running cost must be computed from TrainEngineDef::\
-         default_steam()'s running_cost basis (120), not the Ship entry's \
-         20"
+         default_steam()'s running_cost basis (1093), not the Ship entry's \
+         3281"
     );
 }

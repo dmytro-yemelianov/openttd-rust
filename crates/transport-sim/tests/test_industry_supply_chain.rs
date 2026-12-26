@@ -43,7 +43,7 @@ fn test_primary_industry_production_and_station_capture() {
     let covering = sim.world.stations_covering_industry(mine);
     assert_eq!(covering, vec![station_id]);
 
-    // 3. Advance simulation for 1 full monthly cycle (100 ticks)
+    // 3. Advance simulation for 1 full monthly cycle
     for _ in 0..TICKS_PER_MONTH {
         sim.tick();
     }
@@ -257,7 +257,7 @@ fn test_end_to_end_coal_haul_and_power_delivery() {
         },
     });
 
-    // 5. Run 100 ticks so Coal Mine generates coal at Dock A
+    // 5. Run a month so Coal Mine generates coal at Dock A
     for _ in 0..TICKS_PER_MONTH {
         sim.tick();
     }
@@ -292,7 +292,7 @@ fn test_end_to_end_coal_haul_and_power_delivery() {
     let balance_before_travel = sim.world.companies.get(&company_id).unwrap().money;
 
     // Advance simulation until ship reaches Dock B
-    for _ in 0..15 {
+    for _ in 0..700 {
         sim.tick();
         if sim.world.vehicles.get(&ship_id).unwrap().position == TileIndex::new(8, 2) {
             break;

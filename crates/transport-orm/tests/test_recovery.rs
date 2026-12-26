@@ -1,6 +1,7 @@
 //! Regression tests: what is saved can be loaded, and a crash loses at most
 //! the record being written.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use transport_api::{ApiSubsystemDriver, CommandQueue, EventRingBuffer};
@@ -165,7 +166,8 @@ fn replaying_the_journal_restores_worlds_built_by_commands() {
     let dir = tempfile::tempdir().unwrap();
     let (mut kernel, queue) = kernel_in(dir.path());
     found_company_with_ship(&queue);
-    for _ in 0..100 {
+    // A quiet tick leaves no record, so end on the tick that charges running costs.
+    for _ in 0..transport_sim::TICKS_PER_MONTH {
         kernel.tick().unwrap();
     }
     persistence(&mut kernel).flush_sync();
@@ -179,7 +181,7 @@ fn replaying_onto_a_snapshot_does_not_apply_records_twice() {
     let dir = tempfile::tempdir().unwrap();
     let (mut kernel, queue) = kernel_in(dir.path());
     found_company_with_ship(&queue);
-    for tick in 0..200 {
+    for tick in 0..transport_sim::TICKS_PER_MONTH {
         if tick == 150 {
             let path = dir.path().join("save.json");
             persistence(&mut kernel).request_snapshot(path);
@@ -231,7 +233,7 @@ fn a_failed_background_save_is_reported() {
 }
 
 const DOCK: TileIndex = TileIndex { x: 1, y: 1 };
-const PIER: TileIndex = TileIndex { x: 9, y: 4 };
+const PIER: TileIndex = TileIndex { x: 3, y: 1 };
 
 /// A ship and a two-wagon train hauling between two stations stocked with
 /// cargo, with a wait in between.
@@ -264,7 +266,7 @@ fn world_with_traffic() -> World {
     for command in [
         Command::CreateCompany { name: "Co".into(), money: Money(500_000), color: 0 },
         station("Dock", vec![DOCK]),
-        station("Pier", vec![PIER, TileIndex::new(9, 3)]),
+        station("Pier", vec![PIER, TileIndex::new(3, 2)]),
         Command::CreateOrderList {},
         order(go(1)),
         order(OrderType::WaitTime(3)),
@@ -281,8 +283,6 @@ fn world_with_traffic() -> World {
         let coal = station.goods.iter_mut().find(|g| g.cargo_type == CargoType(1));
         coal.expect("stations list every cargo").amount = CargoAmount(130);
     }
-    // Braking from 60 km/h, so the speed changes along the way.
-    sim.world.train_consists.get_mut(&VehicleID(1)).unwrap().speed_kmh = 60;
     sim.world
 }
 
@@ -313,10 +313,11 @@ fn replay_restores_order_progress_and_automatic_cargo_after_every_tick() {
     let dir = tempfile::tempdir().unwrap();
     let mut kernel = traffic_kernel(world_with_traffic(), dir.path());
     let start = kernel.world.clone();
-    let live = run_and_check_every_tick(&mut kernel, dir.path(), 120);
+    let live = run_and_check_every_tick(&mut kernel, dir.path(), 400);
     assert_ne!(start.stations, kernel.world.stations, "the scenario must move cargo");
     assert!(live.iter().any(|w| !w.vehicles[&VehicleID(0)].cargo.is_empty()));
-    assert!(kernel.world.train_consists[&VehicleID(1)].speed_kmh < 60);
+    let speeds: BTreeSet<u16> = live.iter().map(|w| w.train_consists[&VehicleID(1)].speed_kmh).collect();
+    assert!(speeds.len() > 10, "the train must speed up and stop: {speeds:?}");
 }
 
 /// Run `ticks` ticks, then replay them one record at a time and compare the
@@ -406,7 +407,7 @@ fn replay_commits_staged_intents_after_direct_changes_like_the_kernel_does() {
     let dir = tempfile::tempdir().unwrap();
     let mut kernel = traffic_kernel(world_with_traffic(), dir.path());
     kernel.register_driver(TransferStager);
-    let live = run_and_check_every_tick(&mut kernel, dir.path(), 40);
+    let live = run_and_check_every_tick(&mut kernel, dir.path(), 250);
     // One unit above what LogisticsDriver loads: both acted in the same tick.
     let hold = |w: &World| w.vehicles[&VehicleID(0)].cargo.iter().map(|(_, a)| a.0).sum::<u32>();
     assert!(live.iter().any(|w| hold(w) == 51));

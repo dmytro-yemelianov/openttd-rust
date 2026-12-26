@@ -59,6 +59,9 @@ pub struct Vehicle {
     #[serde(default)]
     pub packets: crate::cargo_packet::CargoPacketQueue,
     pub orders: OrderListID,           // The order list this vehicle is following
+    /// Speed and progress over the current tile.
+    #[serde(default)]
+    pub motion: crate::motion::Motion,
     #[serde(default)]
     pub next_waypoint: Option<TileIndex>, // Next navigation waypoint planned by solvers
     /// Tick at which this vehicle was purchased. Drives the running cost age
@@ -115,6 +118,7 @@ impl Vehicle {
             kind,
             position,
             velocity: 0,
+            motion: Default::default(),
             sub_tile_position: (0, 0),
             current_order: None,
             state: VehicleState::Idle,

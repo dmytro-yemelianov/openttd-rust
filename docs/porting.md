@@ -28,8 +28,10 @@ difference is a row in findings.md with the status `by design`.
 
 A fixture that our own Rust wrote is a regression test. It is not an oracle.
 
-The recorder can call any function that needs no running game. Behaviour over many ticks (movement, station ratings,
-town growth) needs a second recorder that starts a game with a fixed seed and logs its state; it does not exist yet.
+`record.sh` calls any function that needs no running game. Behaviour over many ticks comes from `record_game.sh`: it plays
+the real game without a window, with a fixed seed, and an AI (`tools/port/oracle/game/main.nut`) builds, drives and logs
+the state at every tick. To record more, add a function there. An AI cannot see everything, but it sees positions, speeds,
+cargo, ratings, prices and money.
 
 ## Guards
 
@@ -49,8 +51,8 @@ town growth) needs a second recorder that starts a game with a fixed seed and lo
 ## Why no AST
 
 The index finds functions by OpenTTD's coding style, not with clang. Compared on five large files (economy, station,
-landscape, town, train; 2026-12-26), clang's AST found the same functions except those written inside a class body and
-lambdas, at 2 to 3 GB of JSON and 8 to 30 seconds per file. If a port ever needs an exact call graph (overloads, virtual
+landscape, town, train; 2026-12-26), clang's AST found the same functions except those written inside a class body
+(indexed since, without the class name) and lambdas, at 2 to 3 GB of JSON and 8 to 30 seconds per file. If a port ever needs an exact call graph (overloads, virtual
 calls), run clang on the one file in question with the command in `build/compile_commands.json`.
 
 ## Not taken from NetHackED

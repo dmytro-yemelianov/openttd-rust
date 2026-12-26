@@ -181,7 +181,7 @@ use transport_world::map::MapSize;
         );
 
         // Advance simulation until ship reaches Dock B (distance = 3 tiles)
-        for _ in 0..10 {
+        for _ in 0..400 {
             kernel.tick().unwrap();
             if kernel.world.vehicles.get(&ship_id).unwrap().position == tile_b {
                 break;

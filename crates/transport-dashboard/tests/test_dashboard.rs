@@ -52,8 +52,8 @@ fn test_financial_ledger_cash_flow_and_monthly_roll() {
     assert_eq!(ledger.current_tick.total_expenses(), 11_000);
     assert_eq!(ledger.current_tick.net_profit(), 9_000);
 
-    // Advance ticks through a month roll (1000 ticks)
-    for t in 1..=1000 {
+    // Advance ticks through a month roll
+    for t in 1..=transport_sim::TICKS_PER_MONTH {
         ledger.tick_advance(t);
     }
 
@@ -168,4 +168,18 @@ fn test_prometheus_and_json_export() {
     let json_str = export_json(&telemetry, &ledger).expect("JSON serialization must succeed");
     assert!(json_str.contains("\"treasury_balance\": 120000"));
     assert!(json_str.contains("\"average_satisfaction\": 85"));
+}
+
+/// The simulation charges running costs once a month, so each month of the ledger must hold exactly one charge.
+#[test]
+fn a_ledger_month_is_a_month_of_the_simulation() {
+    let mut ledger = CompanyLedger::new(transport_types::CompanyID(0), 0);
+    for t in 1..=3 * transport_sim::TICKS_PER_MONTH {
+        if t % transport_sim::TICKS_PER_MONTH == 0 {
+            ledger.record_transaction(FinancialCategory::VehicleRunning, 46);
+        }
+        ledger.tick_advance(t);
+    }
+    let costs: Vec<i64> = ledger.monthly_history.to_vec().iter().map(|m| m.cost_running).collect();
+    assert_eq!(costs, [46, 46, 46]);
 }

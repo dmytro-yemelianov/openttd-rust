@@ -1,0 +1,10 @@
+# Game: tools/port/oracle/game/main.nut, seed 1
+# commit: 18fc940ebf4a837d8f510050774ec20a2acab63a
+rail 100
+road 95
+bus_stop 200
+road_depot 500
+rail_station 380
+dock 350
+ship_depot 700
+small_airport 7200

@@ -109,7 +109,7 @@ fn selling_a_new_vehicle_returns_the_resale_value_and_removes_it() {
 /// this fix, `Command::SellVehicle`'s handler priced resale by looking up
 /// `world.engines.get(&vehicle.engine_id)` for every kind; that lookup always
 /// MISSED for an aircraft, `unwrap_or(Money::ZERO)` kicked in, and
-/// `resale_value(0, _)` is `Money(0)` -- a company that paid `Money(22_000)`
+/// `resale_value(0, _)` is `Money(0)` -- a company that paid `Money(38_281)`
 /// for this aircraft recovered nothing at all when selling it. This test
 /// would have caught that: it pins a NONZERO, hand-computed resale value,
 /// not merely "the sale succeeded" (the pre-existing
@@ -146,11 +146,11 @@ fn selling_an_aircraft_returns_a_nonzero_hand_computed_resale_value() {
         other => panic!("expected an aircraft purchase, got {other:?}"),
     };
 
-    // `AircraftDef::default_propeller`: cost `Money(22_000)`. Sold
+    // `AircraftDef::default_propeller`: cost `Money(38_281)`. Sold
     // immediately after purchase, so age_periods == 0:
-    // depreciated_value(22_000, 0) == 22_000 (no decay yet), and
-    // resale_value = 22_000 * RESALE_PERMILLE(800) / 1000 == 17_600.
-    let expected_proceeds = Money(17_600);
+    // depreciated_value(38_281, 0) == 38_281 (no decay yet), and
+    // resale_value = 38_281 * RESALE_PERMILLE(800) / 1000 == 30_624.
+    let expected_proceeds = Money(30_624);
     let before_sale = sim.world.companies[&company_id].money;
 
     let result = sim.process_command(Command::SellVehicle {
@@ -167,7 +167,7 @@ fn selling_an_aircraft_returns_a_nonzero_hand_computed_resale_value() {
             assert_eq!(
                 proceeds, expected_proceeds,
                 "an aircraft's resale proceeds must be computed from its OWN \
-                 AircraftDef price (22_000), never Money(0) from a missing \
+                 AircraftDef price (38_281), never Money(0) from a missing \
                  `world.engines` lookup"
             );
             assert!(proceeds > Money::ZERO);
@@ -271,4 +271,40 @@ fn selling_an_aircraft_releases_its_gate_reservation() {
     // The freed gate must now be usable by a new purchase.
     let third_vehicle_id = purchase_one(&mut sim);
     assert_ne!(third_vehicle_id, first_vehicle_id);
+}
+
+/// The price paid and the price that resale starts from must be the same one.
+#[test]
+fn an_aircraft_never_sells_for_more_than_it_cost() {
+    use transport_sim::CommandSuccess;
+    use transport_types::aviation::{AircraftType, AirportType};
+    use transport_types::TileIndex;
+
+    let aircraft = [
+        (AircraftType::SmallPropeller, 38_281),
+        (AircraftType::PassengerJetliner, 49_218),
+        (AircraftType::Helicopter, 41_015),
+    ];
+    for (aircraft_type, price) in aircraft {
+        let mut sim = Simulator::new(MapSize::new(64, 64));
+        let company_id = CompanyID(1);
+        sim.world.companies.insert(company_id, Company::new(company_id, "Air".into(), Money(500_000), 0));
+        let built = sim.process_command(Command::BuildAirport {
+            company_id,
+            top_left: TileIndex::new(2, 2),
+            airport_type: AirportType::CityAirport,
+        });
+        let CommandResult::Success(CommandSuccess::AirportBuilt { airport_id, .. }) = built else {
+            panic!("no airport: {built:?}");
+        };
+        let before = sim.world.companies[&company_id].money;
+        let bought = sim.process_command(Command::PurchaseAircraft { company_id, airport_id, aircraft_type });
+        let CommandResult::Success(CommandSuccess::AircraftPurchased(vehicle_id)) = bought else {
+            panic!("no {aircraft_type:?}: {bought:?}");
+        };
+        let paid = before.0 - sim.world.companies[&company_id].money.0;
+        assert_eq!(paid, price, "{aircraft_type:?}");
+        sim.process_command(Command::SellVehicle { company_id, vehicle_id });
+        assert!(sim.world.companies[&company_id].money < before, "{aircraft_type:?} sold at a profit");
+    }
 }

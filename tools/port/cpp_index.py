@@ -8,10 +8,10 @@
 
 A Rust item that follows a C++ function says so in a comment:   C++: landscape.cpp ApplyFoundationToSlope
 The path is relative to OpenTTD's src/. "Checked" means that a Rust test replays a trace of the function
-(tools/port/oracle/traces.tsv), so the real C++ gave the expected values. A citation alone proves nothing.
+(tools/port/oracle/traces.tsv and game/traces.tsv), so the real C++ gave the expected values. A citation alone proves nothing.
 
 OpenTTD's coding style makes a parser unnecessary: a function starts in column 0 and its body stands between a "{"
-and a "}" in column 0. Not indexed: functions written inside a class body. Standard library only; idea and format
+and a "}" in column 0, or one tab deeper inside the class bodies of a header. Standard library only; idea and format
 come from NetHackED's scripts/extract/c_logic.py. C++ tree: $OPENTTD_SRC, else ../OpenTTD.
 """
 import argparse
@@ -30,6 +30,7 @@ from inventory import bucket  # noqa: E402
 INDEX = ROOT / "tools/port/cpp-functions.tsv"
 REPORT = ROOT / "docs/parity.md"
 TRACES = ROOT / "tools/port/oracle/traces.tsv"
+GAMES = ROOT / "tools/port/oracle/game/traces.tsv"
 HEAD_RE = re.compile(r"((?:[A-Za-z_]\w*(?:<[^()]*>)?::)*(?:~?[A-Za-z_]\w*|operator\s*[^\s(]+))\s*\(")
 CITE_RE = re.compile(r"C\+\+: ([\w/]+\.(?:cpp|hpp|h)) ([\w:~]+)")
 CALL_RE = re.compile(r"(?<![\w.>])([A-Za-z_][\w:]*)\s*\(")
@@ -51,7 +52,7 @@ def source():
 
 def functions(text):
     """[(name, first line, last line)] of the functions defined in `text`, lines counted from 1."""
-    lines, out, i = text.split("\n"), [], 0
+    lines, out, i = [re.sub(r"\s*//.*", "", l) for l in text.split("\n")], [], 0
     while i < len(lines):
         line = re.sub(r"^/\*.*?\*/ ", "", lines[i])  # "/* static */ void Foo::Bar()"
         m = HEAD_RE.search(line)
@@ -72,7 +73,12 @@ def functions(text):
         if "=" not in line[:m.start()]:
             out.append((m.group(1), i + 1, end + 1))
         i = end + 1
-    return out
+    return [(re.sub(r"<[^()]*?>(?=::)", "", name), a, b) for name, a, b in out]
+
+
+def member_functions(text):
+    """The same for functions written inside a class body: one tab deep. Their names come without the class."""
+    return functions("\n".join(l[1:] if l.startswith("\t") else "" for l in text.split("\n")))
 
 
 def build(src):
@@ -83,7 +89,8 @@ def build(src):
             continue
         text = (src / path).read_text(errors="replace")
         lines = text.split("\n")
-        for name, a, b in functions(text):
+        members = [] if path.endswith(".cpp") else member_functions(text)
+        for name, a, b in functions(text) + members:
             draws = len(DRAW_RE.findall("\n".join(lines[a:b])))
             rows.append((path.removeprefix("src/"), name, a, b, draws))
     commit = json.loads((ROOT / "upstream.json").read_text())["assessed_commit"]
@@ -109,7 +116,7 @@ def citations(root=ROOT):
 def checked(root=ROOT):
     """{(file, function): trace} of the traces that a Rust test names."""
     tests = "\n".join(p.read_text() for p in sorted((root / "crates").glob("*/tests/*.rs")))
-    return {(f, fn): name for name, f, fn in table(TRACES) if f'"{name}"' in tests}
+    return {(f, fn): name for name, f, fn in table(TRACES) + table(GAMES) if f'"{name}"' in tests}
 
 
 def render(rows, cites, proven):

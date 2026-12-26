@@ -321,10 +321,10 @@ fn test_passenger_bus_service_between_towns() {
     // Verify bus has moved along the road or has active speed
     assert!(bus.position.x >= 10 && bus.position.x <= 14);
     assert_eq!(bus.position.y, 10);
-    assert_eq!(consist.def.capacity, CargoAmount(35));
+    assert_eq!(consist.def.capacity, CargoAmount(31));
 
     // Let the bus complete trips back and forth
-    for _ in 0..100 {
+    for _ in 0..500 {
         sim.tick();
     }
 
@@ -440,7 +440,7 @@ fn test_freight_truck_cargo_delivery() {
     let money_before_haul = sim.world.companies.get(&company_id).unwrap().money;
 
     // 8. Run simulation for multiple ticks allowing truck to load and deliver
-    for _ in 0..60 {
+    for _ in 0..600 {
         sim.tick();
     }
 

@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use crate::id::StationID;
-use crate::unit::Money;
 
 /// Classification of airport infrastructure footprints and facility capabilities.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -259,24 +258,6 @@ impl AircraftType {
             Self::SmallPropeller => 4,
             Self::PassengerJetliner => 6,
             Self::Helicopter => 0,
-        }
-    }
-
-    /// Capital acquisition cost.
-    pub const fn base_cost(self) -> Money {
-        match self {
-            Self::SmallPropeller => Money(22_000),
-            Self::PassengerJetliner => Money(180_000),
-            Self::Helicopter => Money(35_000),
-        }
-    }
-
-    /// Periodic operational running cost.
-    pub const fn running_cost(self) -> Money {
-        match self {
-            Self::SmallPropeller => Money(320),
-            Self::PassengerJetliner => Money(1_850),
-            Self::Helicopter => Money(480),
         }
     }
 

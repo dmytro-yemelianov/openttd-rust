@@ -108,7 +108,7 @@ fn simulator_pays_delivery_revenue_matching_the_pure_rule() {
     let mut loaded_at_tick = None;
     let mut delivered_tick = None;
     let mut delivered_amount = None;
-    for _ in 0..30 {
+    for _ in 0..600 {
         let tick_before = sim.world.tick;
         sim.tick();
         let vehicle = &sim.world.vehicles[&vehicle_id];
@@ -134,7 +134,7 @@ fn simulator_pays_delivery_revenue_matching_the_pure_rule() {
 
     let distance = 5; // Manhattan distance between (2, 2) and (7, 2).
     let transit_ticks = delivered_tick.0 - loaded_at_tick.0;
-    assert_eq!(transit_ticks, distance, "sanity check: 1 tile per tick");
+    assert!(transit_ticks / distance > 80, "sanity check: a ship at 24 km/h needs about 86 ticks per tile");
 
     let cargo_params = CargoPaymentParams::of(CargoType(0)).unwrap();
     let expected_revenue = delivery_revenue(delivered_amount, distance, transit_ticks, cargo_params);
@@ -222,7 +222,7 @@ fn microkernel_logistics_driver_pays_delivery_revenue_matching_the_pure_rule() {
     let mut loaded_at_tick = None;
     let mut delivered_tick = None;
     let mut delivered_amount = None;
-    for _ in 0..30 {
+    for _ in 0..600 {
         let tick_before = kernel.world.tick;
         kernel.tick().expect("microkernel tick failed");
         let vehicle = &kernel.world.vehicles[&vehicle_id];
@@ -248,7 +248,7 @@ fn microkernel_logistics_driver_pays_delivery_revenue_matching_the_pure_rule() {
 
     let distance = 5; // Manhattan distance between (2, 2) and (7, 2).
     let transit_ticks = delivered_tick.0 - loaded_at_tick.0;
-    assert_eq!(transit_ticks, distance, "sanity check: 1 tile per tick");
+    assert!(transit_ticks / distance > 80, "sanity check: a ship at 24 km/h needs about 86 ticks per tile");
 
     let cargo_params = CargoPaymentParams::of(CargoType(0)).unwrap();
     let expected_revenue = delivery_revenue(delivered_amount, distance, transit_ticks, cargo_params);

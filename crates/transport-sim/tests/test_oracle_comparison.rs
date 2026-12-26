@@ -63,6 +63,16 @@ fn setup_standard_ship_voyage() -> (Microkernel, CompanyID, VehicleID, StationID
     (kernel, company_id, ship_id, dock_a, dock_b)
 }
 
+/// Five frames, 100 ticks apart: a tile takes about 86 ticks.
+fn record_voyage(kernel: &mut Microkernel, frames: &mut Vec<OracleTraceFrame>) {
+    for _ in 1..=5 {
+        for _ in 0..100 {
+            kernel.tick().unwrap();
+        }
+        frames.push(project_state_slice(&kernel.world));
+    }
+}
+
 #[test]
 fn ship_voyage_matches_the_regression_fixture() {
     let (mut kernel, _, _ship_id, _, _) = setup_standard_ship_voyage();
@@ -74,11 +84,8 @@ fn ship_voyage_matches_the_regression_fixture() {
     // Record tick 0 (initial state)
     recorded_frames.push(project_state_slice(&kernel.world));
 
-    // Execute 5 ticks: traveling across tiles (3,2), (4,2), (5,2) and arriving at dock (6,2)
-    for _ in 1..=5 {
-        kernel.tick().unwrap();
-        recorded_frames.push(project_state_slice(&kernel.world));
-    }
+    // Sail across tiles (3,2), (4,2), (5,2) and arrive at dock (6,2)
+    record_voyage(&mut kernel, &mut recorded_frames);
 
     let fixture_path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -110,20 +117,20 @@ fn test_divergence_detector_pinpoints_exact_first_mutation() {
 
     let mut mutated_trace = golden_frames.clone();
 
-    // Introduce synthetic divergence at Tick 3: alter vehicle position
+    // Introduce synthetic divergence in frame 3 (tick 300): alter vehicle position
     let veh_trace = mutated_trace[3]
         .vehicles
         .get_mut(&VehicleID(1))
-        .expect("Vehicle 1 must exist at tick 3");
+        .expect("Vehicle 1 must exist in frame 3");
     veh_trace.position = TileIndex::new(99, 99);
 
     let report = DivergenceDetector::compare(&mutated_trace, &golden_frames);
 
     assert!(!report.is_equivalent());
-    assert_eq!(report.matched_ticks, 3); // Ticks 0, 1, 2 matched
+    assert_eq!(report.matched_ticks, 3); // Frames 0, 1, 2 matched
 
     let div = report.first_divergence.unwrap();
-    assert_eq!(div.tick, 3);
+    assert_eq!(div.tick, 300);
     assert_eq!(div.entity, "Vehicle(VehicleID(1))");
     assert_eq!(div.field, "position");
     assert_eq!(div.rust_value, format!("{:?}", TileIndex::new(99, 99)));
@@ -140,10 +147,7 @@ fn test_oracle_projection_ignores_non_compatible_peep_extensions() {
     let mut recorded_frames = Vec::new();
     recorded_frames.push(project_state_slice(&kernel.world));
 
-    for _ in 1..=5 {
-        kernel.tick().unwrap();
-        recorded_frames.push(project_state_slice(&kernel.world));
-    }
+    record_voyage(&mut kernel, &mut recorded_frames);
 
     let fixture_path = concat!(
         env!("CARGO_MANIFEST_DIR"),

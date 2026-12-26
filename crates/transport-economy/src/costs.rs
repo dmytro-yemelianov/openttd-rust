@@ -6,37 +6,17 @@ use transport_types::bridge_tunnel::BridgeType;
 use transport_types::enum_::VehicleKind;
 use transport_types::unit::Money;
 
-fn mode_permille(kind: VehicleKind) -> Option<i64> {
-    match kind {
-        VehicleKind::Train => Some(tuning::RUNNING_COST_PERMILLE_TRAIN),
-        VehicleKind::RoadVehicle => Some(tuning::RUNNING_COST_PERMILLE_ROAD),
-        VehicleKind::Ship => Some(tuning::RUNNING_COST_PERMILLE_SHIP),
-        VehicleKind::Aircraft => Some(tuning::RUNNING_COST_PERMILLE_AIRCRAFT),
-        // Effects and disasters are not owned assets and cost nothing to run.
-        VehicleKind::Effect | VehicleKind::Disaster => None,
-    }
-}
-
-/// Cost of running one vehicle for one economy period.
+/// Cost of running one vehicle for one economy period, from its yearly running cost.
 ///
-/// Non-decreasing in `age_periods` up to the cap; at least
-/// [`tuning::MIN_RUNNING_COST`] for any real transport vehicle.
-pub fn running_cost(kind: VehicleKind, engine_running_cost: Money, age_periods: u32) -> Money {
-    let Some(mode) = mode_permille(kind) else {
-        return Money::ZERO;
-    };
-
-    let base = engine_running_cost.0.max(tuning::MIN_RUNNING_COST);
-    let surcharge = (age_periods as i64)
-        .saturating_mul(tuning::RUNNING_COST_AGE_SURCHARGE_PERMILLE)
-        .min(tuning::RUNNING_COST_AGE_SURCHARGE_CAP_PERMILLE);
-
-    let cost = base
-        .saturating_mul(mode)
-        .saturating_div(1_000)
-        .saturating_mul(1_000 + surcharge)
-        .saturating_div(1_000);
-
+/// OpenTTD charges `yearly * running ticks / ticks per year` (`RoadVehicle::OnNewEconomyDay` and its siblings), at any
+/// age. At least [`tuning::MIN_RUNNING_COST`] for any real transport vehicle.
+pub fn running_cost(kind: VehicleKind, yearly: Money) -> Money {
+    match kind {
+        VehicleKind::Train | VehicleKind::RoadVehicle | VehicleKind::Ship | VehicleKind::Aircraft => {}
+        // Effects and disasters are not owned assets and cost nothing to run.
+        VehicleKind::Effect | VehicleKind::Disaster => return Money::ZERO,
+    }
+    let cost = yearly.0.saturating_mul(tuning::TICKS_PER_PERIOD.into()) / i64::from(tuning::TICKS_PER_YEAR);
     Money(cost.max(tuning::MIN_RUNNING_COST))
 }
 
@@ -161,36 +141,21 @@ mod tests {
     use transport_types::unit::Money;
 
     #[test]
-    fn aircraft_cost_more_to_run_than_road_vehicles() {
-        let air = running_cost(VehicleKind::Aircraft, Money(100), 0);
-        let road = running_cost(VehicleKind::RoadVehicle, Money(100), 0);
-        assert!(air > road);
-    }
-
-    #[test]
-    fn older_vehicles_cost_more() {
-        let new = running_cost(VehicleKind::Train, Money(100), 0);
-        let old = running_cost(VehicleKind::Train, Money(100), 50);
-        assert!(old > new);
-    }
-
-    #[test]
-    fn age_surcharge_is_capped() {
-        // The cap (1000 permille) is reached at 250 periods: 250 * 4 = 1000.
-        let capped = running_cost(VehicleKind::Train, Money(100), 250);
-        let ancient = running_cost(VehicleKind::Train, Money(100), 100_000);
-        assert_eq!(capped, ancient);
+    fn a_month_costs_a_share_of_the_yearly_running_cost() {
+        // MPS Regal Bus, 568 a year: 568 * 30 * 74 / (365 * 74) = 46, whatever the kind.
+        assert_eq!(running_cost(VehicleKind::RoadVehicle, Money(568)), Money(46));
+        assert_eq!(running_cost(VehicleKind::Aircraft, Money(568)), Money(46));
     }
 
     #[test]
     fn a_vehicle_always_costs_something_to_run() {
-        assert!(running_cost(VehicleKind::Ship, Money::ZERO, 0) >= Money(1));
+        assert!(running_cost(VehicleKind::Ship, Money::ZERO) >= Money(1));
     }
 
     #[test]
     fn non_transport_kinds_are_free() {
-        assert_eq!(running_cost(VehicleKind::Effect, Money(500), 10), Money::ZERO);
-        assert_eq!(running_cost(VehicleKind::Disaster, Money(500), 10), Money::ZERO);
+        assert_eq!(running_cost(VehicleKind::Effect, Money(500)), Money::ZERO);
+        assert_eq!(running_cost(VehicleKind::Disaster, Money(500)), Money::ZERO);
     }
 
     #[test]

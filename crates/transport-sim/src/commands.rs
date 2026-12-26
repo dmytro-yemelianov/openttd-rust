@@ -1574,7 +1574,19 @@ impl World {
                     (g_idx, pos)
                 };
 
-                let cost = aircraft_type.base_cost();
+                let def = match aircraft_type {
+                    transport_types::AircraftType::SmallPropeller => {
+                        transport_world::AircraftDef::default_propeller()
+                    }
+                    transport_types::AircraftType::PassengerJetliner => {
+                        transport_world::AircraftDef::default_jetliner()
+                    }
+                    transport_types::AircraftType::Helicopter => {
+                        transport_world::AircraftDef::default_helicopter()
+                    }
+                };
+
+                let cost = def.cost;
                 if company.money.0 < cost.0 {
                     return CommandResult::Failure(CommandFailure::InsufficientFunds {
                         required: cost,
@@ -1594,18 +1606,6 @@ impl World {
                 let comp = self.companies.get_mut(company_id).unwrap();
                 comp.money = comp.money.sub_checked(cost).unwrap_or(Money(0));
 
-                let def = match aircraft_type {
-                    transport_types::AircraftType::SmallPropeller => {
-                        transport_world::AircraftDef::default_propeller()
-                    }
-                    transport_types::AircraftType::PassengerJetliner => {
-                        transport_world::AircraftDef::default_jetliner()
-                    }
-                    transport_types::AircraftType::Helicopter => {
-                        transport_world::AircraftDef::default_helicopter()
-                    }
-                };
-
                 let airport_mut = self.airports.get_mut(airport_id).unwrap();
                 airport_mut.reserve_gate(gate_idx, vehicle_id);
 
@@ -1623,6 +1623,7 @@ impl World {
                     kind: transport_types::enum_::VehicleKind::Aircraft,
                     position: spawn_pos,
                     velocity: 0,
+                    motion: Default::default(),
                     sub_tile_position: (8, 8),
                     current_order: None,
                     state: VehicleState::Idle,

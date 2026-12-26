@@ -259,8 +259,10 @@ fn test_api_driver_microkernel_integration() {
     kernel.tick().unwrap();
     assert_eq!(kernel.world.vehicles.len(), 1);
 
-    // In the next tick, MovementDriver moves the ship from (3,5) to (4,5) towards station (5,5)
-    kernel.tick().unwrap();
+    // MovementDriver sails the ship from (3,5) over (4,5) to station (5,5): about 86 ticks per tile at 24 km/h
+    for _ in 0..250 {
+        kernel.tick().unwrap();
+    }
 
     // Check consumer read: must observe lifecycle and VehicleMoved events in exact chronological order!
     let (events, dropped) = consumer.drain_available();
@@ -353,8 +355,8 @@ fn test_sell_vehicle_via_microkernel_command_queue() {
     let orders_id = OrderListID(1);
     kernel.world.order_lists.insert(orders_id, Vec::new());
 
-    // EngineID(1) is the "Coastal Cargo Vessel" seeded by `World::new`, cost
-    // Money(5000).
+    // EngineID(1) is the "Yate Cargo Ship" seeded by `World::new`, cost
+    // Money(32500).
     command_queue.submit(
         2,
         company_id,
@@ -377,10 +379,10 @@ fn test_sell_vehicle_via_microkernel_command_queue() {
     assert!(kernel.world.vehicles.contains_key(&vehicle_id));
     let money_after_purchase = kernel.world.companies[&company_id].money;
 
-    // Sold one tick after purchase: age_periods == 0 (well under the 100
-    // ticks in one economy period), so depreciated_value(5000, 0) == 5000
-    // and resale_value = 5000 * RESALE_PERMILLE(800) / 1000 == 4000.
-    let expected_proceeds = Money(4_000);
+    // Sold one tick after purchase: age_periods == 0 (well under one
+    // economy period), so depreciated_value(32500, 0) == 32500
+    // and resale_value = 32500 * RESALE_PERMILLE(800) / 1000 == 26000.
+    let expected_proceeds = Money(26_000);
 
     command_queue.submit(
         3,
@@ -1709,7 +1711,7 @@ fn purchase_vehicle_charges_the_hand_computed_cost_via_microkernel() {
         company_id,
         Command::CreateCompany {
             name: "Fleet Co".into(),
-            money: Money(10_000),
+            money: Money(50_000),
             color: 0x00FF00,
         },
         CapabilityToken::System,
@@ -1735,11 +1737,11 @@ fn purchase_vehicle_charges_the_hand_computed_cost_via_microkernel() {
     kernel.tick().unwrap();
 
     assert_eq!(kernel.world.vehicles.len(), 1, "vehicle must actually have been purchased");
-    // EngineID(1) ("Coastal Cargo Vessel", seeded by `World::new`) costs Money(5000).
+    // EngineID(1) ("Yate Cargo Ship", seeded by `World::new`) costs Money(32500).
     assert_eq!(
         kernel.world.companies[&company_id].money,
-        Money(5_000),
-        "PurchaseVehicle must charge exactly the engine's cost (5000) via the microkernel path"
+        Money(17_500),
+        "PurchaseVehicle must charge exactly the engine's cost (32500) via the microkernel path"
     );
 }
 
@@ -1897,7 +1899,7 @@ fn purchase_vehicle_rejected_when_broke_and_changes_nothing_via_microkernel() {
 
 #[test]
 fn purchase_vehicle_charges_the_same_amount_via_simulator_and_microkernel() {
-    let starting_money = Money(10_000);
+    let starting_money = Money(50_000);
 
     let mut sim = Simulator::new(MapSize::new(20, 20));
     let sim_company = CompanyID(1);
@@ -1969,7 +1971,7 @@ fn purchase_vehicle_charges_the_same_amount_via_simulator_and_microkernel() {
         sim_cost, api_cost,
         "Simulator and the microkernel driver must charge the same vehicle purchase cost"
     );
-    assert_eq!(sim_cost, Money(5_000));
+    assert_eq!(sim_cost, Money(32_500));
 }
 
 // ---------------------------------------------------------------------------
@@ -2473,8 +2475,8 @@ fn attach_wagon_charges_the_hand_computed_cost_via_microkernel() {
         CapabilityToken::Company(company_id),
     );
     kernel.tick().unwrap();
-    // EngineID(1) ("Coastal Cargo Vessel") costs Money(5000).
-    assert_eq!(kernel.world.companies[&company_id].money, Money(94_900));
+    // EngineID(1) ("Yate Cargo Ship") costs Money(32500).
+    assert_eq!(kernel.world.companies[&company_id].money, Money(67_400));
     let vehicle_id = *kernel
         .world
         .vehicles
@@ -2509,11 +2511,11 @@ fn attach_wagon_charges_the_hand_computed_cost_via_microkernel() {
         1,
         "the wagon must actually have been attached"
     );
-    // TrainWagonDef::passenger_coach().cost == Money(2000).
+    // TrainWagonDef::passenger_coach().cost == Money(1929).
     assert_eq!(
         kernel.world.companies[&company_id].money,
-        Money(92_900),
-        "AttachWagon must charge exactly the wagon definition's cost (2000) via the microkernel path"
+        Money(65_471),
+        "AttachWagon must charge exactly the wagon definition's cost (1929) via the microkernel path"
     );
 }
 
@@ -2526,14 +2528,14 @@ fn attach_wagon_rejected_when_broke_and_changes_nothing_via_microkernel() {
     kernel.register_driver(driver);
 
     let company_id = CompanyID(1);
-    // Exactly enough for the rail tile (100) plus the vehicle (5000); nothing
-    // left over for the wagon (2000).
+    // Exactly enough for the rail tile (100) plus the vehicle (32500); nothing
+    // left over for the wagon (1929).
     command_queue.submit(
         1,
         company_id,
         Command::CreateCompany {
             name: "Penniless Railways Co".into(),
-            money: Money(5_100),
+            money: Money(32_600),
             color: 0x00FF00,
         },
         CapabilityToken::System,
@@ -2734,7 +2736,7 @@ fn attach_wagon_charges_the_same_amount_via_simulator_and_microkernel() {
         sim_cost, api_cost,
         "Simulator and the microkernel driver must charge the same wagon cost"
     );
-    assert_eq!(sim_cost, Money(2_000));
+    assert_eq!(sim_cost, Money(1_929));
 }
 
 #[test]
@@ -3006,7 +3008,7 @@ fn purchase_aircraft_charges_the_hand_computed_cost_via_microkernel() {
         company_id,
         Command::CreateCompany {
             name: "Airline Co".into(),
-            money: Money(50_000),
+            money: Money(60_000),
             color: 0x00FF00,
         },
         CapabilityToken::System,
@@ -3026,7 +3028,7 @@ fn purchase_aircraft_charges_the_hand_computed_cost_via_microkernel() {
     );
     kernel.tick().unwrap();
     // COST_AIRPORT_SMALL = 15_000.
-    assert_eq!(kernel.world.companies[&company_id].money, Money(35_000));
+    assert_eq!(kernel.world.companies[&company_id].money, Money(45_000));
     let airport_id = *kernel
         .world
         .airports
@@ -3052,11 +3054,11 @@ fn purchase_aircraft_charges_the_hand_computed_cost_via_microkernel() {
         "the aircraft must actually have been purchased"
     );
     assert_eq!(kernel.world.aircraft.len(), 1);
-    // AircraftType::SmallPropeller.base_cost() == Money(22_000).
+    // AircraftDef::default_propeller costs Money(38_281).
     assert_eq!(
         kernel.world.companies[&company_id].money,
-        Money(13_000),
-        "PurchaseAircraft must charge exactly the aircraft type's base cost (22000) via the microkernel path"
+        Money(6_719),
+        "PurchaseAircraft must charge exactly the aircraft's price (38281) via the microkernel path"
     );
 }
 
@@ -3124,7 +3126,7 @@ fn purchase_aircraft_rejected_when_broke_and_changes_nothing_via_microkernel() {
 
 #[test]
 fn purchase_aircraft_charges_the_same_amount_via_simulator_and_microkernel() {
-    let starting_money = Money(50_000);
+    let starting_money = Money(60_000);
 
     let mut sim = Simulator::new(MapSize::new(20, 20));
     let sim_company = CompanyID(1);
@@ -3215,7 +3217,7 @@ fn purchase_aircraft_charges_the_same_amount_via_simulator_and_microkernel() {
         sim_cost, api_cost,
         "Simulator and the microkernel driver must charge the same aircraft purchase cost"
     );
-    assert_eq!(sim_cost, Money(22_000));
+    assert_eq!(sim_cost, Money(38_281));
 }
 
 // ---------------------------------------------------------------------------
@@ -3235,7 +3237,7 @@ fn purchase_aircraft_charges_the_same_amount_via_simulator_and_microkernel() {
 
 /// Sells an identical vehicle (same engine, same age at time of sale) via
 /// both dispatch paths and asserts identical proceeds, with the sale
-/// processed in the exact cycle that crosses the first 100-tick period
+/// processed in the exact cycle that crosses the first period
 /// boundary -- the scenario Finding 3 pinpoints as where the two paths used
 /// to disagree.
 #[test]
@@ -3244,8 +3246,8 @@ fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_perio
 
     // -- `Simulator::process_command_unified` path: every setup command is
     // an immediate `process_command` call (no `tick()` involved), so
-    // `built_at == Ticks(0)`; then exactly 100 `tick()` calls to reach the
-    // period boundary, then an immediate (untracked) sale. --
+    // `built_at == Ticks(0)`; then exactly `TICKS_PER_MONTH` `tick()` calls to reach
+    // the period boundary, then an immediate (untracked) sale. --
     let mut sim = Simulator::new(MapSize::new(16, 16));
     let sim_company = CompanyID(1);
     sim.world.companies.insert(
@@ -3268,7 +3270,7 @@ fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_perio
     };
     assert_eq!(sim.world.vehicles[&sim_vehicle_id].built_at, Ticks(0));
 
-    for _ in 0..100 {
+    for _ in 0..transport_sim::TICKS_PER_MONTH {
         sim.tick();
     }
     let sim_before_sale = sim.world.companies[&sim_company].money;
@@ -3279,6 +3281,11 @@ fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_perio
         CommandResult::Success(CommandSuccess::VehicleSold { proceeds, .. }) => proceeds,
         other => panic!("expected a sale, got {other:?}"),
     };
+    assert_eq!(
+        sim_proceeds,
+        Money(25_792),
+        "one month old: 32500 less 8 permille, times RESALE_PERMILLE(800) / 1000"
+    );
     let sim_delta = sim_before_sale.saturating_sub(sim.world.companies[&sim_company].money);
     assert_eq!(
         sim_delta,
@@ -3289,9 +3296,9 @@ fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_perio
     // -- `ApiSubsystemDriver::execute_command` / microkernel path: ALL setup
     // commands are submitted before the FIRST `tick()` call, so they process
     // within that one Ingress phase (ctx.tick == 0) -- matching
-    // `built_at == Ticks(0)` above. Then 98 empty ticks, then the
-    // `SellVehicle` command is submitted and processed by the 100th total
-    // `tick()` call -- i.e. exactly as many completed ticks (100) as the
+    // `built_at == Ticks(0)` above. Then empty ticks, then the
+    // `SellVehicle` command is submitted and processed by the last
+    // `tick()` call of the month -- i.e. exactly as many completed ticks as the
     // Simulator side above, with the sale landing IN the cycle that crosses
     // the boundary rather than after an extra one. --
     let mut kernel = Microkernel::new(MapSize::new(16, 16));
@@ -3346,10 +3353,10 @@ fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_perio
         .expect("vehicle must exist");
     assert_eq!(kernel.world.vehicles[&api_vehicle_id].built_at, Ticks(0));
 
-    for _ in 0..98 {
+    for _ in 0..transport_sim::TICKS_PER_MONTH - 2 {
         kernel.tick().unwrap();
     }
-    assert_eq!(kernel.world.tick, Ticks(99));
+    assert_eq!(kernel.world.tick, Ticks(transport_sim::TICKS_PER_MONTH - 1));
 
     let api_before_sale = kernel.world.companies[&api_company].money;
     command_queue.submit(
@@ -3361,8 +3368,8 @@ fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_perio
         },
         CapabilityToken::Company(api_company),
     );
-    kernel.tick().unwrap(); // the 100th total tick(): sale processed with ctx.tick == 99
-    assert_eq!(kernel.world.tick, Ticks(100));
+    kernel.tick().unwrap(); // the month's last tick(): the sale sees ctx.tick one short of the boundary
+    assert_eq!(kernel.world.tick, Ticks(transport_sim::TICKS_PER_MONTH));
     let api_proceeds = kernel.world.companies[&api_company]
         .money
         .saturating_sub(api_before_sale);
@@ -3371,7 +3378,7 @@ fn sell_vehicle_pays_identical_proceeds_via_simulator_and_microkernel_at_a_perio
     assert_eq!(
         sim_proceeds, api_proceeds,
         "selling the identical vehicle at the identical wall-clock moment \
-         (100 completed ticks since purchase) must pay identical proceeds \
+         (one month of completed ticks since purchase) must pay identical proceeds \
          on both dispatch paths: Simulator {sim_proceeds:?} vs microkernel \
          {api_proceeds:?}"
     );

@@ -122,9 +122,7 @@ pub fn periodic_running_costs(world: &World, tick: Ticks) -> Vec<(CompanyID, Mon
             continue;
         };
         let engine_running_cost = vehicle_running_cost_basis(world, vehicle);
-        let age = age_periods(tick, vehicle.built_at);
-
-        let amount = running_cost(vehicle.kind, engine_running_cost, age);
+        let amount = running_cost(vehicle.kind, engine_running_cost);
         if amount > Money::ZERO {
             charges.push((vehicle.company_id, amount));
         }

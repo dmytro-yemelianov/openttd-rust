@@ -6,6 +6,7 @@
 //! - Definitions and specifications
 //! - Relationship tracking
 
+pub mod motion;
 pub mod aviation;
 pub mod bridge_tunnel;
 pub mod cargo_packet;

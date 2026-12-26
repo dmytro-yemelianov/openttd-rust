@@ -26,8 +26,8 @@ impl TrainEngineDef {
             tractive_effort_kn: 50,
             max_speed_kmh: 64,
             weight_tonnes: 47,
-            cost: Money(8000),
-            running_cost: Money(120),
+            cost: Money(10_937),
+            running_cost: Money(1_093),
         }
     }
 
@@ -39,23 +39,23 @@ impl TrainEngineDef {
             power_hp: 4500,
             tractive_effort_kn: 220,
             max_speed_kmh: 200,
-            weight_tonnes: 120,
-            cost: Money(45000),
-            running_cost: Money(850),
+            weight_tonnes: 140,
+            cost: Money(31_250),
+            running_cost: Money(3_859),
         }
     }
 
     pub fn default_electric() -> Self {
         Self {
             engine_id: EngineID(3),
-            name: "AsiaStar (Electric)".into(),
+            name: "'AsiaStar' (Electric)".into(),
             rail_type: RailType::Electrified,
-            power_hp: 6000,
+            power_hp: 8000,
             tractive_effort_kn: 300,
-            max_speed_kmh: 260,
-            weight_tonnes: 110,
-            cost: Money(65000),
-            running_cost: Money(1100),
+            max_speed_kmh: 264,
+            weight_tonnes: 190,
+            cost: Money(67_187),
+            running_cost: Money(4_687),
         }
     }
 }
@@ -75,22 +75,22 @@ impl TrainWagonDef {
     pub fn passenger_coach() -> Self {
         Self {
             wagon_id: 1,
-            name: "Passenger Coach".into(),
+            name: "Passenger Carriage".into(),
             weight_empty_tonnes: 25,
             capacity: CargoAmount(40),
             cargo_type: CargoType(0), // Passengers
-            cost: Money(2000),
+            cost: Money(1_929),
         }
     }
 
     pub fn coal_hopper() -> Self {
         Self {
             wagon_id: 2,
-            name: "Coal Hopper Wagon".into(),
+            name: "Coal Truck".into(),
             weight_empty_tonnes: 18,
             capacity: CargoAmount(30),
             cargo_type: CargoType(1), // Coal
-            cost: Money(1500),
+            cost: Money(1_375),
         }
     }
 
